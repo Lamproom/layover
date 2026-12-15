@@ -15,16 +15,16 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/NathanielInman/layover/actions/workflows/ci.yml"><img src="https://github.com/NathanielInman/layover/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/NathanielInman/layover/releases/latest"><img src="https://img.shields.io/github/v/release/NathanielInman/layover?color=88c0d0&amp;label=release" alt="Latest release"></a>
+  <a href="https://github.com/Lamproom/layover/actions/workflows/ci.yml"><img src="https://github.com/Lamproom/layover/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Lamproom/layover/releases/latest"><img src="https://img.shields.io/github/v/release/Lamproom/layover?color=88c0d0&amp;label=release" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/burn--in-tested%20in%20CI-88c0d0" alt="Burn-in tested in CI">
   <img src="https://img.shields.io/badge/Arch%20%2B%20Hyprland%20first-Linux%20%C2%B7%20Wayland-a3be8c" alt="Arch and Hyprland first; Linux with Wayland">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b48ead" alt="MIT license"></a>
 </p>
 
 A layover is the rest a train crew takes between runs. Layover is what your
-desk does between yours. [Switchyard](https://github.com/NathanielInman/switchyard)
-dispatches your work, [Roundhouse](https://github.com/NathanielInman/roundhouse)
+desk does between yours. [Switchyard](https://github.com/Lamproom/switchyard)
+dispatches your work, [Roundhouse](https://github.com/Lamproom/roundhouse)
 says whether the machine is fit to run it, and Layover looks after the screen
 while you're away.
 
@@ -90,13 +90,13 @@ other compositors every inhibitor holds the line.
 ## The line
 
 Layover reads the other tools on the desk from the lamps they print for
-waybar ([Timetable](https://github.com/NathanielInman/timetable),
-[Switchyard](https://github.com/NathanielInman/switchyard), Waybill,
-[Signal Box](https://github.com/NathanielInman/credential-broker),
-[Roundhouse](https://github.com/NathanielInman/roundhouse),
-[Tablet](https://github.com/NathanielInman/tablet),
-[Logbook](https://github.com/NathanielInman/logbook),
-[Tannoy](https://github.com/NathanielInman/tannoy)). Whichever are
+waybar ([Timetable](https://github.com/Lamproom/timetable),
+[Switchyard](https://github.com/Lamproom/switchyard), Waybill,
+[Signal Box](https://github.com/Lamproom/credential-broker),
+[Roundhouse](https://github.com/Lamproom/roundhouse),
+[Tablet](https://github.com/Lamproom/tablet),
+[Logbook](https://github.com/Lamproom/logbook),
+[Tannoy](https://github.com/Lamproom/tannoy)). Whichever are
 installed:
 
 - **Hold the saver.** Logbook on air holds everything; a meeting about to
@@ -114,14 +114,14 @@ and turns the holds and cheap mode off.
 
 ## Install
 
-The [releases](https://github.com/NathanielInman/layover/releases) have
+The [releases](https://github.com/Lamproom/layover/releases) have
 binaries for x86_64 and aarch64 Linux (glibc 2.39 or newer), with the unit and
 the examples beside them:
 
 ```sh
 mkdir -p /tmp/layover && cd /tmp/layover
-curl -fLO https://github.com/NathanielInman/layover/releases/latest/download/layover-x86_64-unknown-linux-gnu.tar.gz
-curl -fLO https://github.com/NathanielInman/layover/releases/latest/download/SHA256SUMS
+curl -fLO https://github.com/Lamproom/layover/releases/latest/download/layover-x86_64-unknown-linux-gnu.tar.gz
+curl -fLO https://github.com/Lamproom/layover/releases/latest/download/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf layover-x86_64-unknown-linux-gnu.tar.gz
 install -Dm755 layover layover-board -t ~/.local/bin/

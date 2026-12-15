@@ -3,7 +3,7 @@
 # hero), so a change here reaches that README on its next build.
 
 name = "Layover"
-repo = "https://github.com/NathanielInman/layover"
+repo = "https://github.com/Lamproom/layover"
 language = "Rust"
 # Its module in packages/waybar/.config/waybar/config.jsonc.
 module = "custom/layover"
@@ -26,7 +26,7 @@ stow = ""
 # Install from a clean Arch machine, run in order.
 install = [
   "sudo pacman -S --needed git gtk4 gtk4-layer-shell vulkan-icd-loader libpulse hyprlock",
-  "git clone https://github.com/NathanielInman/layover.git ~/Sites/layover",
+  "git clone https://github.com/Lamproom/layover.git ~/Sites/layover",
   "cd ~/Sites/layover && cargo build --release --locked",
   "install -Dm755 target/release/layover target/release/layover-board -t ~/.local/bin/",
   "install -Dm644 packaging/systemd/layover.service -t ~/.config/systemd/user/",

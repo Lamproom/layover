@@ -10,7 +10,7 @@
 
 [Unit]
 Description=Layover: the screensaver's idle line (saver, lock, screens off)
-Documentation=https://github.com/NathanielInman/layover
+Documentation=https://github.com/Lamproom/layover
 PartOf=graphical-session.target
 After=graphical-session.target
 

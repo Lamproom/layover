@@ -20,7 +20,7 @@ the care pass, the wear test or a default.
   (`saver.rs`: overlay surfaces through smithay-client-toolkit), the CLI and
   the waybar module.
 - `bar-anchor` is no longer in this repo: it's the shared
-  [bar-anchor](https://github.com/NathanielInman/bar-anchor) crate, pinned by tag in the root `Cargo.toml`.
+  [bar-anchor](https://github.com/Lamproom/bar-anchor) crate, pinned by tag in the root `Cargo.toml`.
   Change it there and move the tag; its `Anchor` JSON must stay
   identical across the apps.
 - `layover-board`: the GTK4 layer-shell drawer. Its motion and placement
