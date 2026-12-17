@@ -624,7 +624,7 @@ drawer = hero.panel("custom/layover", [(0.0, looks["now"]), (CLICK_HACKS + LAG, 
 # edge in the empty middle of the bar. Each tab is taller than the bar
 # leaves room for, so the camera rises with the drawer to show it whole (the
 # gallery from its top) and comes back down to the bar.
-X0 = 720
+X0 = 716
 VIEW_H = kit.CANVAS_H  # desk px tall at zoom 1
 
 
