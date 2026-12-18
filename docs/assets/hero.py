@@ -575,7 +575,8 @@ from svgkit import DIM, FG, FROST, GO, REG as TERM_FONT, Svg, at, visible_points
 
 T = 23.4  # loop seconds
 LAG = 0.1  # a click reaches the daemon and comes back as a snapshot
-CLICK_LAMP, OPEN = 0.9, 0.98
+HOVER = 0.5  # the arrow slides the desk drawer out, where a quiet moon waits
+CLICK_LAMP, OPEN = 1.3, 1.38
 CLICK_HACKS = 3.2
 CLICK_HISTORY = 5.6
 CLICK_NOW = 7.6
@@ -592,9 +593,9 @@ STILL = 2.4  # reduced motion: the drawer open on Now
 
 # The README's alt text says the same.
 ALT = (
-    "A dark desktop under a floating waybar of frosted pills, whose Layover moon is dim. In a terminal, layover wear "
+    "A dark desktop under a floating waybar of frosted pills. In a terminal, layover wear "
     "has measured Night Mail and Signal Lamps: each run's average level, brightest frame, longest lit dwell, "
-    "hottest area and flashes, and both pass. A click on the moon springs the Layover drawer out of it. Now says "
+    "hottest area and flashes, and both pass. The arrow in the bar slides out the quiet lamps, and a click on the dim moon among them springs the Layover drawer out of it. Now says "
     "Armed, saver after 15m, lock with the dark, screens off after 1h, with the idle line drawn to scale, nothing "
     "holding it, holds of 30m to 4h, and the hacks up next as pictures, Night Mail first, with Start saver now and "
     "Skip. Hacks is a gallery under a search box, filter chips (All 47, In rotation 46, Off 1, Starred 1 and the "
@@ -605,13 +606,17 @@ ALT = (
     "bar included: a dim mail train with lit windows crosses dark hills while the moon climbs over drifting stars "
     "and signal lamps. It hands off through black to Signal Lamps, soft red, green, amber and frost lamps drifting "
     "out of focus. The mouse moves and the saver is gone at once. In the terminal layover hold 1h says held by you "
-    "for 1h more and turns the moon red with 1h beside it; layover release turns it dim again."
+    "for 1h more and brings the moon out into the bar, red with 1h beside it; layover release sends it back behind the arrow."
 )
 
 hero = kit.Hero(T, STILL, ALT, changes={
     # The bar names the focused window: the shell in the terminal.
     "hyprland/window": [(0.0, "layover")],
     "custom/layover": [(HOLD + 0.3, "held"), (RELEASE + 0.3, "armed")],
+    # Nothing is playing: the open desk drawer would push Tannoy's pill
+    # across the view's left edge.
+    "custom/tannoy": [(0.0, "stopped")],
+    "group/desk-drawer": [(HOVER, "open"), (CLICK_HACKS, "closed")],
 })
 
 # ---------------------------------------------------------------- the drawer
@@ -643,6 +648,7 @@ hero.view(view_for(looks["history"]), CLICK_HISTORY + LAG)
 hero.view(view_for(looks["now"]), CLICK_NOW + LAG)
 hero.view(V_BAR, HANDOFF + 0.45)  # under the black between the two hacks
 
+hero.hover(HOVER, "custom/desk-handle")
 hero.click(CLICK_LAMP, "custom/layover")
 for t, spot in ((CLICK_HACKS, "tab:hacks"), (CLICK_HISTORY, "tab:history"), (CLICK_NOW, "tab:now"),
                 (CLICK_START, "start")):
