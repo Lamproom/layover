@@ -413,28 +413,43 @@ def card(children, spacing, cls=()) -> kit.Box:
     return kit.VBox(children, spacing, ["card", *([cls] if isinstance(cls, str) else cls)])
 
 
-def header() -> kit.Box:
+HELD = "Held by you for 1h more. `layover release` ends it."
+
+
+def header(held=False) -> kit.Box:
     """widgets::Header, with the moon for its lamp (Board::new)."""
     who = kit.VBox([label("LAYOVER", "brand"), label(SUMMARY, "sub", ellipsize=True)], 0, hexpand=True,
                    valign="center")
-    return kit.HBox([label(MOON, "lamp idle", valign="center"), who, label("armed", "chip idle", valign="center")],
+    tone = "stop" if held else "idle"  # lamp.hold = "error", as shipped
+    return kit.HBox([label(MOON, f"lamp {tone}", valign="center"), who,
+                     label("held" if held else "armed", f"chip {tone}", valign="center")],
                     10, "header")
 
 
-def now() -> list:
+def now(held=False) -> list:
     """Board::render_now for the snapshot: armed, nothing holding the line,
-    Night Mail up next."""
+    Night Mail up next; or `held` by the 1h chip, just clicked."""
+    tone = "stop" if held else "idle"
+    head = [label("Held" if held else "Armed", f"big {tone}")]
+    if held:
+        head.append(label("for 1h", "dim aside", valign="baseline"))
     line = card([
         label("THE IDLE LINE", "t-label"),
-        kit.HBox([label("Armed", "big idle")], 10),
-        wrapped(SUMMARY, "reason"),
-        Rail([(15, "SAVER"), (60, "LOCK + SCREENS OFF")]),
+        kit.HBox(head, 10),
+        wrapped(HELD if held else SUMMARY, "reason"),
+        Rail([(15, "SAVER"), (60, "LOCK + SCREENS OFF")], counting=not held, held=held),
         label("A still lock screen goes dark after 1m.", "dim small"),
-    ], 6, "idle")
+    ], 6, tone)
+    mine = kit.HBox([
+        label("\u25cf", "hold-dot mine", valign="start"),
+        kit.VBox([wrapped("Held by you, 1h more", "hold-what"),
+                  wrapped("Nothing on the line runs until then.", "why")], 1, hexpand=True),
+        kit.HBox([kit.Button("Release", valign="center", spot="release")], 0, "actions"),
+    ], 10)
     holds = card([
         label("WHAT HOLDS THE LINE", "t-label"),
-        label("Nothing holds it.", "dim small"),
-        label("Hold everything for", "dim small"),
+        mine if held else label("Nothing holds it.", "dim small"),
+        label("Hold everything for, from now" if held else "Hold everything for", "dim small"),
         kit.HBox([kit.Button(t, spot=f"hold:{t}") for t in ("30m", "1h", "2h", "4h")], 5, "hold-chips",
                  homogeneous=True),
     ], 8)
@@ -525,16 +540,17 @@ def history() -> list:
 
 
 def panel(tab: str) -> kit.Drawn:
-    """The drawer on `tab` ("now", "hacks" or "history"): Board::new's
+    """The drawer on `tab` ("now", "held" (Now, held for an hour), "hacks"
+    or "history"): Board::new's
     panel (header, notice, tabs, the scrolled content, the keys), as tall
     as it needs up to drawer.max_height, the content scrolling past it."""
-    content = kit.VBox({"now": now, "hacks": hacks, "history": history}[tab](), 10)
+    content = kit.VBox({"now": now, "held": lambda: now(True), "hacks": hacks, "history": history}[tab](), 10)
     scroll = Scroll(content)
 
     def build():
         return kit.Panel(LOOK, "layover", DRAWER_W, [
-            header(),
-            kit.tabs(["Now", "Hacks", "History"], tab.capitalize()),
+            header(tab == "held"),
+            kit.tabs(["Now", "Hacks", "History"], "Now" if tab == "held" else tab.capitalize()),
             scroll,
             kit.footer(hints=HINTS),
         ], spacing=12)
@@ -548,11 +564,11 @@ def panel(tab: str) -> kit.Drawn:
 
 
 # Each look by name, for `preview.py --panel layover now` in dot-files.
-PANELS = {t: (lambda t=t: panel(t)) for t in ("now", "hacks", "history")}
+PANELS = {t: (lambda t=t: panel(t)) for t in ("now", "held", "hacks", "history")}
 
 
 def draw_drawer(tab: str):
-    """One tab of the drawer for dot-files' tour, "Now", "Hacks" or
+    """One tab of the drawer for dot-files' tour, "Now", "Held", "Hacks" or
     "History": (svg, height, spots), spots as (x, y, w, h) in the drawer's
     own coordinates: tab:<name>, hold:<chip>, start (Start saver now)."""
     p = panel(tab.lower())
