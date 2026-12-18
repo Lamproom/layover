@@ -23,14 +23,11 @@ platforms = ["linux"]
 planned = ["windows", "macos"]
 # Its stow package in dot-files, or "" when it needs none.
 stow = ""
-# Install from a clean Arch machine, run in order.
-install = [
-  "sudo pacman -S --needed git gtk4 gtk4-layer-shell vulkan-icd-loader libpulse hyprlock",
-  "git clone https://github.com/Lamproom/layover.git ~/Sites/layover",
-  "cd ~/Sites/layover && cargo build --release --locked",
-  "install -Dm755 target/release/layover target/release/layover-board -t ~/.local/bin/",
-  "install -Dm644 packaging/systemd/layover.service -t ~/.config/systemd/user/",
-  "sed -i 's|^ExecStart=.*|ExecStart=%h/.local/bin/layover daemon|' ~/.config/systemd/user/layover.service",
+# Its package in Lamproom/pkgbuilds.
+package = "lamproom-layover-bin"
+# Run once after the package is installed and its stow package is linked.
+setup = [
+  "sudo pacman -S --needed hyprlock",
   "systemctl --user enable --now layover.service",
 ]
 # Run after installing (and stowing) to check the setup.

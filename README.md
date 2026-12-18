@@ -116,6 +116,13 @@ and turns the holds and cheap mode off.
 
 ## Install
 
+**On Arch**, add [Lamproom/pkgbuilds](https://github.com/Lamproom/pkgbuilds#install) to your paru config once, then:
+
+```sh
+paru -Sy --pkgbuilds && paru -S lamproom-layover-bin
+systemctl --user enable --now layover.service
+```
+
 The [releases](https://github.com/Lamproom/layover/releases) have
 binaries for x86_64 and aarch64 Linux (glibc 2.39 or newer), with the unit and
 the examples beside them:

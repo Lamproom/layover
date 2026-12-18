@@ -47,20 +47,22 @@ elsewhere with `LAYOVER_RUNTIME_DIR`, `LAYOVER_STATE_DIR`,
 `LAYOVER_CONFIG_DIR` and `LAYOVER_CACHE_DIR`. `layover saver --hack <id>
 --for 20s` shows one hack and exits without touching the daemon.
 
-## Local install
+## The installed copy
 
-Keep this desk's installed Layover on `main`. After pushing a code or shader
-change (when `~/.local/bin/layover` exists and `free -g` has at least 16 GB
-available):
+This desk runs the released package, `lamproom-layover-bin` from
+[Lamproom/pkgbuilds](https://github.com/Lamproom/pkgbuilds), in `/usr/bin`. After a
+release is published:
 
-1. `lowprio cargo build --release --locked`
-2. `install -Dm755 target/release/layover target/release/layover-board -t ~/.local/bin/`
-3. `systemctl --user restart layover.service && (pkill -x layover-board || true)`
-4. Verify `systemctl --user is-active layover.service` is `active` and
-   `~/.local/bin/layover hacks` matches the current workspace.
+```sh
+gh workflow run update.yml -R Lamproom/pkgbuilds   # or wait up to two hours
+paru -Sy --pkgbuilds && paru -S lamproom-layover-bin
+```
 
-Leave `layover bar` running (waybar does not auto-restart it); it reconnects
-to the restarted daemon on its own.
+Never copy a build into `~/.local/bin`: a shell would find that one and the
+bar the other. Test a build from `target/`, isolated as above.
+
+Then `systemctl --user restart layover.service`, and `pkill -x layover-board`
+if the drawer is open. Leave `layover bar` running: it reconnects by itself.
 
 ## Releases
 
