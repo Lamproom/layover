@@ -219,6 +219,57 @@ fn feeds(cfg: &Config) -> Check {
     Check::info("feeds", detail)
 }
 
+/// Check whether `gantry-bar` is running, or fall back to Waybar config.
+fn bar_check() -> Check {
+    if gantry_running() {
+        return Check::ok("bar", "gantry-bar is running");
+    }
+    match layover_core::waybar::config_path() {
+        Some(p) => {
+            // The module may sit in a file the config includes.
+            let has = p
+                .parent()
+                .and_then(|d| std::fs::read_dir(d).ok())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.path().is_file())
+                .map(|e| e.path())
+                .chain([p.clone()])
+                .filter_map(|f| std::fs::read_to_string(f).ok())
+                .any(|text| doctor::module_in(&text));
+            if has {
+                Check::ok("waybar config", format!("{}: has `layover bar`", tilde(&p)))
+            } else {
+                Check::info(
+                    "waybar config",
+                    format!(
+                        "no module next to {} runs `layover bar`, so there is no lamp",
+                        tilde(&p)
+                    ),
+                )
+            }
+        }
+        None => Check::info("waybar config", "not found"),
+    }
+}
+
+fn gantry_running() -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        let name = e.file_name();
+        let Some(s) = name.to_str() else {
+            return false;
+        };
+        if !s.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "gantry-bar")
+    })
+}
+
 /// Everything `layover doctor` checks, in the order it prints them.
 pub fn checks() -> Vec<Check> {
     let mut out = vec![];
@@ -263,34 +314,7 @@ pub fn checks() -> Vec<Check> {
         }
     }
     out.push(feeds(&cfg));
-    out.push(match layover_core::waybar::config_path() {
-        Some(p) => {
-            // The module may sit in a file the config includes.
-            let has = p
-                .parent()
-                .and_then(|d| std::fs::read_dir(d).ok())
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter(|e| e.path().is_file())
-                .map(|e| e.path())
-                .chain([p.clone()])
-                .filter_map(|f| std::fs::read_to_string(f).ok())
-                .any(|text| doctor::module_in(&text));
-            if has {
-                Check::ok("waybar config", format!("{}: has `layover bar`", tilde(&p)))
-            } else {
-                Check::info(
-                    "waybar config",
-                    format!(
-                        "no module next to {} runs `layover bar`, so there is no lamp",
-                        tilde(&p)
-                    ),
-                )
-            }
-        }
-        None => Check::info("waybar config", "not found"),
-    });
+    out.push(bar_check());
     out.push(match bar_anchor::compositor() {
         Some(wm) => {
             Check::ok("compositor", format!("{wm}: the drawer opens from the clicked moon"))
