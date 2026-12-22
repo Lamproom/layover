@@ -587,6 +587,7 @@ def center(spot):
 
 import random  # noqa: E402
 
+import bar  # noqa: E402
 from svgkit import DIM, FG, FROST, GO, REG as TERM_FONT, Svg, at, visible_points  # noqa: E402
 
 T = 23.4  # loop seconds
@@ -609,7 +610,7 @@ STILL = 2.4  # reduced motion: the drawer open on Now
 
 # The README's alt text says the same.
 ALT = (
-    "A dark desktop under a floating waybar of frosted pills. In a terminal, layover wear "
+    "A dark desktop under a floating Gantry bar of frosted pills. In a terminal, layover wear "
     "has measured Night Mail and Signal Lamps: each run's average level, brightest frame, longest lit dwell, "
     "hottest area and flashes, and both pass. The arrow in the bar slides out the quiet lamps, and a click on the dim moon among them springs the Layover drawer out of it. Now says "
     "Armed, saver after 15m, lock with the dark, screens off after 1h, with the idle line drawn to scale, nothing "
@@ -651,7 +652,7 @@ VIEW_H = kit.CANVAS_H  # desk px tall at zoom 1
 
 def view_for(d: kit.Drawn) -> kit.View:
     top = drawer.bottom - d.h
-    if drawer.bottom + kit.GAP + 34 - top + 20 <= VIEW_H:
+    if drawer.bottom + kit.GAP + bar.BAR_H - top + 20 <= VIEW_H:
         return kit.View(X0, 1080 - VIEW_H, kit.CANVAS_W)
     return kit.View(X0, top - 1 if d.h + 6 > VIEW_H else drawer.bottom + 4 - VIEW_H, kit.CANVAS_W)
 

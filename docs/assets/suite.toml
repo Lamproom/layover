@@ -5,12 +5,12 @@
 name = "Layover"
 repo = "https://github.com/Lamproom/layover"
 language = "Rust"
-# Its module in packages/waybar/.config/waybar/config.jsonc.
+# Its lamp in Gantry's suite layout.
 module = "custom/layover"
 # "Layover for <purpose>" in the README's list of the suite.
 purpose = "the screensaver and idle"
 # The "In the bar" cell of the suite table.
-lamp = "The moon: dim while armed, amber while something holds the screen on"
+lamp = "The moon in the quiet drawer: dim while armed, promoted into the bar in amber or red when held"
 # Scripts and programs it replaced. dot-files' build fails if a doc still
 # mentions one outside a sentence that says it was replaced.
 retired = [
