@@ -17,7 +17,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Lamproom/layover/actions/workflows/ci.yml"><img src="https://github.com/Lamproom/layover/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/Lamproom/layover/releases/latest"><img src="https://img.shields.io/github/v/release/Lamproom/layover?color=88c0d0&amp;label=release" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/burn--in-tested%20in%20CI-88c0d0" alt="Burn-in tested in CI">
   <img src="https://img.shields.io/badge/Arch%20%2B%20Hyprland%20first-Linux%20%C2%B7%20Wayland-a3be8c" alt="Arch and Hyprland first; Linux with Wayland">
@@ -124,7 +123,7 @@ systemctl --user enable --now layover.service
 ```
 
 The [releases](https://github.com/Lamproom/layover/releases) have
-binaries for x86_64 and aarch64 Linux (glibc 2.39 or newer), with the unit and
+binaries for x86_64 Linux (glibc 2.39 or newer), with the unit and
 the examples beside them:
 
 ```sh

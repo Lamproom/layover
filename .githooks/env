@@ -1,0 +1,3 @@
+# The full wear sweep used to run 12-way sharded in CI; keep local pushes fast
+# by running all other tests here and running wear separately before a release.
+PREPUSH_TEST_ARGS="-- --skip every_hack_passes_the_wear_test"

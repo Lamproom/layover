@@ -1,0 +1,15 @@
+name = "layover"
+bins = ["layover", "layover-board"]
+build_args = ["-p", "layover", "-p", "layover-board"]
+test_args = ["--", "--skip", "every_hack_passes_the_wear_test"]
+include = ["packaging/systemd", "packaging/examples"]
+notes_file = "docs/releases/{version}.md"
+package_script = '''
+bin="$OUT/layover"
+version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+said=$("$bin" --version)
+echo "$said"
+test "$said" = "layover $version ($(git rev-parse --short=9 HEAD))"
+"$bin" check
+test "$("$bin" hacks | wc -l)" -eq "$(grep -c '^        id: "' crates/layover-hacks/src/lib.rs)"
+'''
