@@ -207,3 +207,66 @@ button.star:checked { color: @ba_caution; background: transparent; }
 .swatch { font-size: 11px; }
 .swatch.day-dark { color: @ba_idle; }
 .hour { color: @ba_dim; font-size: 10px; }
+
+/* ---- bar-anchor v0.7.0 scale presets ---- */
+window.drawer.scale-comfort .t-label,
+window.drawer.scale-comfort .hour { font-size: 11.5px; }
+window.drawer.scale-comfort .big { font-size: 27.5px; }
+window.drawer.scale-comfort .reason,
+window.drawer.scale-comfort .cheap,
+window.drawer.scale-comfort .card .key,
+window.drawer.scale-comfort .hist-what,
+window.drawer.scale-comfort .actions button,
+window.drawer.scale-comfort .aside,
+window.drawer.scale-comfort .hold-what,
+window.drawer.scale-comfort .next-name,
+window.drawer.scale-comfort .menu-items button { font-size: 14px; }
+window.drawer.scale-comfort .why,
+window.drawer.scale-comfort .about,
+window.drawer.scale-comfort .hist-why,
+window.drawer.scale-comfort .seg.wide button,
+window.drawer.scale-comfort .meter-row,
+window.drawer.scale-comfort .hold-chips button { font-size: 13px; }
+window.drawer.scale-comfort .hack-name { font-size: 15.5px; }
+window.drawer.scale-comfort .verdict,
+window.drawer.scale-comfort .hist-time,
+window.drawer.scale-comfort button.chip,
+window.drawer.scale-comfort .seg button,
+window.drawer.scale-comfort .count,
+window.drawer.scale-comfort .small,
+window.drawer.scale-comfort .swatch { font-size: 12.5px; }
+window.drawer.scale-comfort .showing,
+window.drawer.scale-comfort .kind { font-size: 12px; }
+window.drawer.scale-comfort .sheet-name { font-size: 23px; }
+window.drawer.scale-comfort .menu-state { font-size: 15px; }
+
+window.drawer.scale-large .t-label,
+window.drawer.scale-large .hour { font-size: 12.5px; }
+window.drawer.scale-large .big { font-size: 30px; }
+window.drawer.scale-large .reason,
+window.drawer.scale-large .cheap,
+window.drawer.scale-large .card .key,
+window.drawer.scale-large .hist-what,
+window.drawer.scale-large .actions button,
+window.drawer.scale-large .aside,
+window.drawer.scale-large .hold-what,
+window.drawer.scale-large .next-name,
+window.drawer.scale-large .menu-items button { font-size: 15px; }
+window.drawer.scale-large .why,
+window.drawer.scale-large .about,
+window.drawer.scale-large .hist-why,
+window.drawer.scale-large .seg.wide button,
+window.drawer.scale-large .meter-row,
+window.drawer.scale-large .hold-chips button { font-size: 14.5px; }
+window.drawer.scale-large .hack-name { font-size: 17px; }
+window.drawer.scale-large .verdict,
+window.drawer.scale-large .hist-time,
+window.drawer.scale-large button.chip,
+window.drawer.scale-large .seg button,
+window.drawer.scale-large .count,
+window.drawer.scale-large .small,
+window.drawer.scale-large .swatch { font-size: 13.5px; }
+window.drawer.scale-large .showing,
+window.drawer.scale-large .kind { font-size: 13px; }
+window.drawer.scale-large .sheet-name { font-size: 25px; }
+window.drawer.scale-large .menu-state { font-size: 16px; }
