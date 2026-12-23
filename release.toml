@@ -9,7 +9,11 @@ bin="$OUT/layover"
 version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
 said=$("$bin" --version)
 echo "$said"
-test "$said" = "layover $version ($(git rev-parse --short=9 HEAD))"
+if sha="$(git rev-parse --short=9 HEAD 2>/dev/null)"; then
+  test "$said" = "layover $version ($sha)"
+else
+  test "$said" = "layover $version"
+fi
 "$bin" check
 test "$("$bin" hacks | wc -l)" -eq "$(grep -c '^        id: "' crates/layover-hacks/src/lib.rs)"
 '''
