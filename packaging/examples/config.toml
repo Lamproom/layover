@@ -259,3 +259,5 @@ gap = 8.0
 # ~/.config/bar-anchor/style.css (every drawer) or ~/.config/layover/style.css.
 # Optional: the drawer's font family.
 #   font = "JetBrains Mono"
+# from and accent are still read but ignored: the colors are the shared
+# palette (@define-color ba_accent in a style.css overrides the accent).
