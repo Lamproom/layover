@@ -8,7 +8,12 @@ fn env_dir(var: &str) -> Option<PathBuf> {
 }
 
 fn home() -> PathBuf {
-    env_dir("HOME").unwrap_or_else(|| PathBuf::from("/tmp"))
+    env_dir("HOME").or_else(|| env_dir("USERPROFILE")).unwrap_or_else(std::env::temp_dir)
+}
+
+/// Windows keeps settings in `%APPDATA%` and the rest in `%LOCALAPPDATA%`.
+fn windows_dir(var: &str, sub: &str) -> Option<PathBuf> {
+    if cfg!(windows) { env_dir(var).map(|d| d.join("layover").join(sub)) } else { None }
 }
 
 /// `$LAYOVER_RUNTIME_DIR`, else `$XDG_RUNTIME_DIR/layover`.
@@ -23,6 +28,7 @@ pub fn runtime_dir() -> PathBuf {
 pub fn state_dir() -> PathBuf {
     env_dir("LAYOVER_STATE_DIR")
         .or_else(|| env_dir("XDG_STATE_HOME").map(|d| d.join("layover")))
+        .or_else(|| windows_dir("LOCALAPPDATA", "state"))
         .unwrap_or_else(|| home().join(".local/state/layover"))
 }
 
@@ -31,6 +37,7 @@ pub fn state_dir() -> PathBuf {
 pub fn config_dir() -> PathBuf {
     env_dir("LAYOVER_CONFIG_DIR")
         .or_else(|| env_dir("XDG_CONFIG_HOME").map(|d| d.join("layover")))
+        .or_else(|| windows_dir("APPDATA", ""))
         .unwrap_or_else(|| home().join(".config/layover"))
 }
 
@@ -39,6 +46,7 @@ pub fn config_dir() -> PathBuf {
 pub fn cache_dir() -> PathBuf {
     env_dir("LAYOVER_CACHE_DIR")
         .or_else(|| env_dir("XDG_CACHE_HOME").map(|d| d.join("layover")))
+        .or_else(|| windows_dir("LOCALAPPDATA", "cache"))
         .unwrap_or_else(|| home().join(".cache/layover"))
 }
 

@@ -18,6 +18,9 @@ use wayland_client::{
 use wayland_protocols::ext::idle_notify::v1::client::{
     ext_idle_notification_v1, ext_idle_notifier_v1,
 };
+use wayland_protocols_wlr::gamma_control::v1::client::{
+    zwlr_gamma_control_manager_v1, zwlr_gamma_control_v1,
+};
 use wayland_protocols_wlr::output_power_management::v1::client::{
     zwlr_output_power_manager_v1, zwlr_output_power_v1,
 };
@@ -40,7 +43,19 @@ pub struct WlState {
     outputs: Outputs,
     /// Each output's power as the compositor last said, by global name.
     power: BTreeMap<u32, bool>,
+    gamma: Gammas,
 }
+
+/// What the compositor said about each output's gamma, by global name:
+/// the ramp size once it is known, or that the output refused (another
+/// program holds its gamma).
+#[derive(Default)]
+pub struct GammaSeen {
+    pub sizes: BTreeMap<u32, u32>,
+    pub refused: std::collections::BTreeSet<u32>,
+}
+
+type Gammas = Arc<Mutex<GammaSeen>>;
 
 /// The outputs by global name.
 type Outputs = Arc<Mutex<BTreeMap<u32, wl_output::WlOutput>>>;
@@ -71,6 +86,8 @@ pub fn idle_kind(version: u32, inhibitors: bool, hyprland: bool) -> Idle {
 pub struct Offer {
     pub idle: Idle,
     pub output_power: bool,
+    /// The compositor lets Layover set the screens' color (the night light).
+    pub gamma: bool,
     /// Every output is off already.
     pub all_off: bool,
 }
@@ -82,6 +99,10 @@ pub struct Screens {
     manager: Option<zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1>,
     outputs: Outputs,
     controls: Vec<zwlr_output_power_v1::ZwlrOutputPowerV1>,
+    gamma_manager: Option<zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1>,
+    /// The night light's control on each output, while it tints.
+    gamma_controls: BTreeMap<u32, zwlr_gamma_control_v1::ZwlrGammaControlV1>,
+    gamma: Gammas,
 }
 
 impl Screens {
@@ -106,6 +127,81 @@ impl Screens {
         let _ = self.conn.flush();
         true
     }
+
+    /// Tint every output by `tint` (red, green and blue multipliers), or
+    /// with None hand the color back to the compositor. False when the
+    /// compositor has no gamma control. An output whose ramp size hasn't
+    /// arrived yet is tinted when it does (`Msg::GammaReady`).
+    pub fn tint(&mut self, tint: Option<[f64; 3]>) -> bool {
+        let Some(manager) = &self.gamma_manager else { return false };
+        let Some(tint) = tint else {
+            for (_, c) in std::mem::take(&mut self.gamma_controls) {
+                c.destroy();
+            }
+            self.gamma.lock().expect("gamma lock").sizes.clear();
+            let _ = self.conn.flush();
+            return true;
+        };
+        let outputs = self.outputs.lock().expect("outputs lock").clone();
+        // Controls of outputs that are gone.
+        self.gamma_controls.retain(|name, c| {
+            let keep = outputs.get(name).is_some_and(|o| o.is_alive());
+            if !keep {
+                c.destroy();
+            }
+            keep
+        });
+        let mut seen = self.gamma.lock().expect("gamma lock");
+        for (name, output) in &outputs {
+            if !output.is_alive() || seen.refused.contains(name) {
+                continue;
+            }
+            let control = self
+                .gamma_controls
+                .entry(*name)
+                .or_insert_with(|| manager.get_gamma_control(output, &self.qh, *name));
+            if let Some(&size) = seen.sizes.get(name)
+                && let Some(fd) = ramp_fd(&layover_core::warm::ramp(size as usize, tint))
+            {
+                use std::os::fd::AsFd;
+                control.set_gamma(fd.as_fd());
+            }
+        }
+        seen.refused.retain(|n| outputs.contains_key(n));
+        drop(seen);
+        let _ = self.conn.flush();
+        true
+    }
+
+    /// Forget that outputs refused the night light, to try them again.
+    pub fn retry_tint(&mut self) {
+        self.gamma.lock().expect("gamma lock").refused.clear();
+    }
+
+    /// Drop the control of an output that refused, so another try makes a
+    /// new one.
+    pub fn drop_tint(&mut self, name: u32) {
+        if let Some(c) = self.gamma_controls.remove(&name) {
+            c.destroy();
+        }
+    }
+}
+
+/// The ramp in a sealed memory file, as the gamma protocol takes it.
+fn ramp_fd(ramp: &[u16]) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::fs::FileExt;
+    // SAFETY: memfd_create returns a new descriptor we own, or -1.
+    let raw = unsafe { libc::memfd_create(c"layover-gamma".as_ptr(), libc::MFD_CLOEXEC) };
+    if raw < 0 {
+        return None;
+    }
+    // SAFETY: `raw` is a fresh descriptor nothing else holds.
+    let file = unsafe { std::fs::File::from_raw_fd(raw) };
+    let bytes: Vec<u8> = ramp.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    // At offset 0, leaving the file position where the compositor reads.
+    file.write_all_at(&bytes, 0).ok()?;
+    Some(file.into())
 }
 
 pub fn start(cfg: &Config, tx: Sender<Msg>) -> Result<(Screens, Offer)> {
@@ -115,7 +211,13 @@ pub fn start(cfg: &Config, tx: Sender<Msg>) -> Result<(Screens, Offer)> {
         registry_queue_init::<WlState>(&conn).context("reading Wayland globals")?;
     let qh = queue.handle();
     let outputs = Outputs::default();
-    let mut state = WlState { tx: tx.clone(), outputs: outputs.clone(), power: BTreeMap::new() };
+    let gamma = Gammas::default();
+    let mut state = WlState {
+        tx: tx.clone(),
+        outputs: outputs.clone(),
+        power: BTreeMap::new(),
+        gamma: gamma.clone(),
+    };
 
     let seat: wl_seat::WlSeat =
         globals.bind(&qh, 1..=9, ()).context("the compositor has no seat")?;
@@ -126,6 +228,8 @@ pub fn start(cfg: &Config, tx: Sender<Msg>) -> Result<(Screens, Offer)> {
             )
         })?;
     let manager: Option<zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1> =
+        globals.bind(&qh, 1..=1, ()).ok();
+    let gamma_manager: Option<zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1> =
         globals.bind(&qh, 1..=1, ()).ok();
     for g in globals.contents().clone_list() {
         if g.interface == wl_output::WlOutput::interface().name {
@@ -186,8 +290,19 @@ pub fn start(cfg: &Config, tx: Sender<Msg>) -> Result<(Screens, Offer)> {
         })
         .context("starting the Wayland thread")?;
 
-    let offer = Offer { idle, output_power: manager.is_some(), all_off };
-    Ok((Screens { conn, qh, manager, outputs, controls: Vec::new() }, offer))
+    let offer =
+        Offer { idle, output_power: manager.is_some(), gamma: gamma_manager.is_some(), all_off };
+    let screens = Screens {
+        conn,
+        qh,
+        manager,
+        outputs,
+        controls: Vec::new(),
+        gamma_manager,
+        gamma_controls: BTreeMap::new(),
+        gamma,
+    };
+    Ok((screens, offer))
 }
 
 /// Whether every output is off: the daemon may have been restarted in the
@@ -233,6 +348,11 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WlState {
             }
             wl_registry::Event::GlobalRemove { name } => {
                 state.power.remove(&name);
+                {
+                    let mut g = state.gamma.lock().expect("gamma lock");
+                    g.sizes.remove(&name);
+                    g.refused.remove(&name);
+                }
                 if let Some(o) = state.outputs.lock().expect("outputs lock").remove(&name)
                     && o.version() >= 3
                 {
@@ -322,6 +442,37 @@ impl Dispatch<zwlr_output_power_v1::ZwlrOutputPowerV1, u32> for WlState {
     }
 }
 
+impl Dispatch<zwlr_gamma_control_v1::ZwlrGammaControlV1, u32> for WlState {
+    fn event(
+        state: &mut Self,
+        _: &zwlr_gamma_control_v1::ZwlrGammaControlV1,
+        event: zwlr_gamma_control_v1::Event,
+        output: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let mut g = state.gamma.lock().expect("gamma lock");
+        match event {
+            zwlr_gamma_control_v1::Event::GammaSize { size } => {
+                g.sizes.insert(*output, size);
+                drop(g);
+                let _ = state.tx.send(Msg::GammaReady);
+            }
+            zwlr_gamma_control_v1::Event::Failed => {
+                g.sizes.remove(output);
+                // An output that is gone fails too; only one still here
+                // refused.
+                if state.outputs.lock().expect("outputs lock").contains_key(output) {
+                    g.refused.insert(*output);
+                    drop(g);
+                    let _ = state.tx.send(Msg::GammaRefused(*output));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 macro_rules! ignore_events {
     ($($t:ty),*) => {$(
         impl Dispatch<$t, ()> for WlState {
@@ -334,7 +485,8 @@ ignore_events!(
     wl_seat::WlSeat,
     wl_output::WlOutput,
     ext_idle_notifier_v1::ExtIdleNotifierV1,
-    zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1
+    zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1,
+    zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1
 );
 
 #[cfg(test)]

@@ -64,6 +64,7 @@ pub fn failed(checks: &[Check]) -> bool {
 pub const IDLE: &str = "ext_idle_notifier_v1";
 pub const LAYER_SHELL: &str = "zwlr_layer_shell_v1";
 pub const OUTPUT_POWER: &str = "zwlr_output_power_manager_v1";
+const GAMMA: &str = "zwlr_gamma_control_manager_v1";
 
 /// What the compositor's globals (`(interface, version)`) mean for this
 /// config: idle notifications for the line, layer-shell for the saver and
@@ -116,6 +117,18 @@ pub fn compositor(globals: &[(String, u32)], cfg: &Config, hyprland: bool) -> Ve
         ),
         (None, true) => Check::info("wlr-output-power-management", "missing; the dark is off"),
     });
+    if cfg.warm.enabled {
+        out.push(match version(GAMMA) {
+            Some(v) => Check::ok(
+                "wlr-gamma-control",
+                format!("version {v}: the night light warms the screens"),
+            ),
+            None => Check::fail(
+                "wlr-gamma-control",
+                "missing: the night light (warm.enabled) can't warm the screens",
+            ),
+        });
+    }
     out
 }
 

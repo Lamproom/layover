@@ -414,6 +414,7 @@ impl Model {
             up_next,
             day: self.day(midnight),
             lamp,
+            warm: None,
         }
     }
 

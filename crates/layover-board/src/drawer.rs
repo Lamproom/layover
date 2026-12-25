@@ -779,6 +779,9 @@ impl Board {
         self.content.append(&card);
 
         self.content.append(&self.holds_card(s));
+        if let Some(w) = &s.warm {
+            self.content.append(&self.warm_card(w, s.state != "off"));
+        }
         if !s.up_next.is_empty() {
             self.content.append(&self.next_card(s));
         }
@@ -924,6 +927,45 @@ impl Board {
             chips.append(&b);
         }
         card.append(&chips);
+        card
+    }
+
+    /// The night light: how warm the screens are and one click to turn it
+    /// off until morning.
+    fn warm_card(self: &Rc<Self>, w: &layover_core::board::WarmView, live: bool) -> gtk::Box {
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        card.add_css_class("card");
+        card.add_css_class("warm");
+        card.append(&label("NIGHT LIGHT", &["t-label"]));
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 1);
+        text.set_hexpand(true);
+        text.append(&wrapped(&w.headline, &["hold-what"], None));
+        text.append(&wrapped(&w.summary, &["why"], None));
+        row.append(&text);
+        let level = gtk::LevelBar::for_interval(0.0, 100.0);
+        level.add_css_class("warm-level");
+        level.set_value(w.percent as f64);
+        level.set_valign(gtk::Align::Center);
+        level.set_size_request(56, -1);
+        level.set_tooltip_text(Some(&format!("{}% warm", w.percent)));
+        row.append(&level);
+        card.append(&row);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        buttons.add_css_class("actions");
+        let (text, on) = if w.off { ("Back on", true) } else { ("Off until morning", false) };
+        let b = gtk::Button::with_label(text);
+        b.set_widget_name("do-warm");
+        b.set_hexpand(true);
+        b.set_sensitive(live && !w.unavailable);
+        let me = Rc::downgrade(self);
+        b.connect_clicked(move |_| {
+            if let Some(d) = me.upgrade() {
+                d.send(Request::Warm { on });
+            }
+        });
+        buttons.append(&b);
+        card.append(&buttons);
         card
     }
 

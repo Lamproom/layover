@@ -59,6 +59,11 @@ pub enum Request {
         #[serde(default)]
         hack: Option<String>,
     },
+    /// The night light: `on: false` turns it off until morning, `on: true`
+    /// lifts that.
+    Warm {
+        on: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +112,10 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Request>(r#"{"cmd":"next"}"#).unwrap(),
             Request::Next { hack: None }
+        );
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"cmd":"warm","on":false}"#).unwrap(),
+            Request::Warm { on: false }
         );
     }
 

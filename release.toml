@@ -1,8 +1,13 @@
 name = "layover"
 bins = ["layover", "layover-board"]
 build_args = ["-p", "layover", "-p", "layover-board"]
+# The saver alone on Windows: layover.exe, which also runs as a .scr.
+windows_bins = ["layover"]
+windows_build_args = ["-p", "layover"]
+windows_archive = "zip"
 test_args = ["--", "--skip", "every_hack_passes_the_wear_test"]
-include = ["packaging/systemd", "packaging/examples"]
+include = ["packaging/examples"]
+linux_include = ["packaging/systemd"]
 notes_file = "docs/releases/{version}.md"
 package_script = '''
 bin="$OUT/layover"

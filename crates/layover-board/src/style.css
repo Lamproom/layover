@@ -270,3 +270,8 @@ window.drawer.scale-large .showing,
 window.drawer.scale-large .kind { font-size: 13px; }
 window.drawer.scale-large .sheet-name { font-size: 25px; }
 window.drawer.scale-large .menu-state { font-size: 16px; }
+
+/* The night light's level: amber, like the warmth it shows. */
+.warm-level trough { min-height: 6px; border-radius: 3px; background: alpha(@ba_fg, 0.12); }
+.warm-level block.filled { border-radius: 3px; background: #f0a040; }
+.warm-level block.empty { background: transparent; }

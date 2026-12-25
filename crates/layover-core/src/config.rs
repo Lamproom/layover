@@ -24,6 +24,7 @@ pub struct Config {
     pub bar: Bar,
     pub drawer: Drawer,
     pub theme: Theme,
+    pub warm: crate::warm::Warm,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -692,6 +693,7 @@ impl Config {
         if !(0.0..=64.0).contains(&d.gap) {
             bail!("drawer.gap is {}; it must be between 0 and 64", d.gap);
         }
+        self.warm.validate()?;
         let im = &self.saver.immich;
         if self.saver.images_dir().is_some() && !im.url.trim().is_empty() {
             bail!("set saver.images or saver.immich.url, not both");
@@ -1022,7 +1024,9 @@ mod tests {
         assert_eq!(cfg.theme.font.as_deref(), Some("JetBrains Mono"));
         assert!(Config::parse("[theme]\nfrom = \"anything\"").is_ok(), "ignored, not checked");
         let shown = toml::to_string(&cfg).unwrap();
-        assert!(!shown.contains("from") && !shown.contains("accent"), "{shown}");
+        let table: toml::Table = toml::from_str(&shown).unwrap();
+        let theme = table["theme"].as_table().unwrap();
+        assert!(!theme.contains_key("from") && !theme.contains_key("accent"), "{shown}");
     }
 
     fn check_table_keys(prefix: &str, defaults: &toml::Table, shipped: &toml::Table) {

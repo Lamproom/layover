@@ -20,7 +20,16 @@ layover-hacks = { path = "../layover-hacks" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+wgpu = { version = "30", default-features = false, features = ["wgsl", "std"] }
+# The windowed saver: Windows' .scr and macOS (and `saver --window` here).
+winit = "0.30"
+png = "0.18"
+
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+# The daemon and the Wayland saver.
+[target.'cfg(target_os = "linux")'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["vulkan", "wgsl", "std"] }
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
 wayland-client = { version = "0.31", features = ["system"] }
@@ -31,3 +40,12 @@ raw-window-handle = "0.6"
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
 # The Stream trait, to read zbus's signal streams one at a time.
 futures-core = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["dx12", "vulkan", "wgsl", "std"] }
+# Borrow the console of whatever started it, so the CLI still prints while
+# the .scr opens without one.
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["metal", "wgsl", "std"] }

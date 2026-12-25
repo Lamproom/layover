@@ -6,7 +6,15 @@ use layover_core::config::Gpu as GpuPref;
 
 pub fn instance() -> wgpu::Instance {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-    desc.backends = wgpu::Backends::VULKAN;
+    // Vulkan where it is the native API; DirectX 12 first on Windows, Vulkan
+    // there too; Metal on macOS.
+    desc.backends = if cfg!(windows) {
+        wgpu::Backends::DX12 | wgpu::Backends::VULKAN
+    } else if cfg!(target_os = "macos") {
+        wgpu::Backends::METAL
+    } else {
+        wgpu::Backends::VULKAN
+    };
     wgpu::Instance::new(desc)
 }
 
@@ -37,7 +45,13 @@ impl Gpu {
             compatible_surface: surface,
             ..Default::default()
         }))
-        .context("no Vulkan adapter (is a Vulkan driver installed?)")?;
+        .context(if cfg!(windows) {
+            "no DirectX 12 or Vulkan adapter"
+        } else if cfg!(target_os = "macos") {
+            "no Metal adapter"
+        } else {
+            "no Vulkan adapter (is a Vulkan driver installed?)"
+        })?;
         // The largest texture this GPU draws: a canvas across several big
         // outputs is wider than the 8192 a device gets by default.
         let mut limits = wgpu::Limits::default();

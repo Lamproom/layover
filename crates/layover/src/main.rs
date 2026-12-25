@@ -1,16 +1,38 @@
 //! `layover`: the daemon, the saver, the waybar module and the CLI.
 
+// On Windows it is also the .scr, which must not flash a console window;
+// `main` borrows the parent's console for the CLI instead.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+// The daemon, the Wayland saver and everything that reads the desk are
+// Linux (Wayland) only; the hacks, the wear test, the thumbnails and the
+// windowed saver (`window.rs`, Windows' .scr) build everywhere.
+#[cfg(target_os = "linux")]
 mod audition;
+#[cfg(target_os = "linux")]
 mod daemon;
+mod desk;
+#[cfg(target_os = "linux")]
 mod doctor;
+#[cfg(target_os = "linux")]
 mod feeds;
+#[cfg(target_os = "linux")]
 mod hud;
+#[cfg(target_os = "linux")]
 mod locker;
+#[cfg(target_os = "linux")]
 mod log;
+#[cfg(target_os = "linux")]
 mod logind;
+#[cfg(target_os = "linux")]
 mod looker;
+#[cfg(target_os = "linux")]
+mod nightlight;
+#[cfg(target_os = "linux")]
 mod saver;
+#[cfg(target_os = "linux")]
 mod wayland;
+mod window;
 
 use anyhow::{Context, Result, anyhow, bail};
 use layover_core::config::{Concern, Config, Weight};
@@ -22,6 +44,7 @@ use layover_core::span::parse_duration;
 use layover_hacks::wear::{self, Budget};
 use layover_hacks::{HACKS, renderer::CareSettings};
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -46,6 +69,7 @@ Usage:
                                  \"+15m\" or \"-15m\" lengthens or shortens a hold
   layover next [<id>]            start the next run with a hack, or skip the one up next
   layover release                end a hold
+  layover warm off|on            turn the night light off until morning, or back on
   layover check                  check the config and list every value looser than shipped
   layover doctor                 check the setup: the daemon, the compositor, Vulkan,
                                  pactl, the lock, waybar and the drawer
@@ -69,6 +93,13 @@ The config is ~/.config/layover/layover.toml; `layover check` explains it.
 ";
 
 fn main() {
+    #[cfg(windows)]
+    // SAFETY: plain Win32 call with a constant; failure only means no console.
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(
+            windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,
+        );
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match run(&args) {
         Ok(code) => code,
@@ -95,10 +126,37 @@ fn run(args: &[String]) -> Result<i32> {
         print!("{USAGE}");
         return Ok(0);
     }
+    // Windows runs a screensaver as `<name>.scr /s` (show), `/p <hwnd>`
+    // (the settings' little preview) and `/c` (configure).
+    if let Some(code) = screensaver_args(cmd, rest)? {
+        return Ok(code);
+    }
+    #[cfg(not(target_os = "linux"))]
+    if matches!(
+        cmd.as_str(),
+        "daemon"
+            | "audition"
+            | "bar"
+            | "status"
+            | "toggle"
+            | "show"
+            | "menu"
+            | "now"
+            | "stop"
+            | "release"
+            | "hold"
+            | "next"
+            | "warm"
+            | "doctor"
+    ) {
+        return wayland_only(cmd);
+    }
     check_args(cmd, rest)?;
     match cmd.as_str() {
+        #[cfg(target_os = "linux")]
         "daemon" => daemon_cmd(),
         "saver" => saver_cmd(rest),
+        #[cfg(target_os = "linux")]
         "audition" => {
             let cfg = load_config()?;
             let from = match rest {
@@ -177,7 +235,21 @@ fn run(args: &[String]) -> Result<i32> {
             }
             Ok(0)
         }
+        "warm" => {
+            let on = match rest.first().map(String::as_str) {
+                Some("on") => true,
+                Some("off") => false,
+                _ => bail!("`layover warm off` or `layover warm on`"),
+            };
+            ask(&Request::Warm { on })?;
+            println!(
+                "{}",
+                if on { "night light back on" } else { "night light off until morning" }
+            );
+            Ok(0)
+        }
         "check" => check(),
+        #[cfg(target_os = "linux")]
         "doctor" => {
             let checks = doctor::checks();
             for c in &checks {
@@ -219,7 +291,7 @@ fn check_args(cmd: &str, rest: &[String]) -> Result<()> {
             (0, &[])
         }
         "toggle" | "show" | "menu" => (1, &["--center"]),
-        "hold" | "next" => (1, &[]),
+        "hold" | "next" | "warm" => (1, &[]),
         _ => return Ok(()),
     };
     if let Some(odd) = rest
@@ -231,8 +303,39 @@ fn check_args(cmd: &str, rest: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// What Windows asks of a screensaver, if this is it: `/s` shows the
+/// saver, `/c` says where the config is, `/p` (a preview in the settings'
+/// little window) shows nothing.
+fn screensaver_args(cmd: &str, rest: &[String]) -> Result<Option<i32>> {
+    let flag = cmd.trim_start_matches(['/', '-']).to_ascii_lowercase();
+    let flag = flag.split(':').next().unwrap_or_default();
+    if !cmd.starts_with('/') || !matches!(flag, "s" | "p" | "c") {
+        return Ok(None);
+    }
+    let _ = rest;
+    match flag {
+        "s" => {
+            let (cfg, _) = Config::load_or_salvage(&paths::config_file());
+            let hacks = layover_hacks::run_order(&cfg.saver)
+                .or_else(|_| layover_hacks::run_order(&Default::default()))
+                .map_err(|e| anyhow!(e))?;
+            window::run(&cfg, window::Options { hacks, run_for: None, window: None, shots: None })?;
+            Ok(Some(0))
+        }
+        "c" => {
+            println!(
+                "Layover's settings are in {}; `layover check` explains them.",
+                paths::config_file().display()
+            );
+            Ok(Some(0))
+        }
+        _ => Ok(Some(0)),
+    }
+}
+
 /// The daemon, on as much of the config as can be used: a typo must not cost
 /// the saver, the lock and the dark.
+#[cfg(target_os = "linux")]
 fn daemon_cmd() -> Result<i32> {
     let (mut cfg, mut problems) = Config::load_or_salvage(&paths::config_file());
     if let Err(e) = layover_hacks::run_order(&cfg.saver) {
@@ -248,9 +351,41 @@ fn print_reply(lamp: Lamp) -> Result<i32> {
     Ok(0)
 }
 
+#[cfg(unix)]
 fn connect() -> Result<UnixStream> {
     UnixStream::connect(paths::socket())
         .context("Layover's daemon isn't running (`layover daemon` starts it)")
+}
+
+/// No daemon here: Windows runs Layover as its screensaver (`layover.scr`).
+#[cfg(not(unix))]
+fn connect() -> Result<std::net::TcpStream> {
+    bail!(
+        "Layover's daemon runs on Linux (Wayland) only; on {} the system starts the saver",
+        platform()
+    )
+}
+
+/// This platform, in words.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn platform() -> &'static str {
+    if cfg!(windows) {
+        "Windows"
+    } else if cfg!(target_os = "macos") {
+        "macOS"
+    } else {
+        "this platform"
+    }
+}
+
+/// Commands that need the daemon or Wayland, where neither exists.
+#[cfg(not(target_os = "linux"))]
+fn wayland_only(cmd: &str) -> Result<i32> {
+    bail!(
+        "`layover {cmd}` needs the daemon, which runs on Linux (Wayland) only; on {} \
+         `layover saver` shows the hacks (on Windows, install layover.scr as the screensaver)",
+        platform()
+    )
 }
 
 fn ask(req: &Request) -> Result<Lamp> {
@@ -267,6 +402,7 @@ fn ask(req: &Request) -> Result<Lamp> {
 }
 
 /// The running daemon's version, for `layover doctor`.
+#[cfg(target_os = "linux")]
 fn daemon_version() -> Result<String> {
     let mut s = connect()?;
     s.set_read_timeout(Some(Duration::from_secs(11)))?;
@@ -408,6 +544,8 @@ fn saver_cmd(rest: &[String]) -> Result<i32> {
     }
     let mut ids = Vec::new();
     let mut run_for = None;
+    let mut window = None;
+    let mut shots = None;
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -415,6 +553,18 @@ fn saver_cmd(rest: &[String]) -> Result<i32> {
             "--for" => {
                 let d = it.next().ok_or_else(|| anyhow!("--for needs a duration"))?;
                 run_for = Some(parse_duration(d).map_err(|e| anyhow!(e))?);
+            }
+            // The windowed saver Windows and macOS use, in a window here.
+            "--window" => {
+                let s = it.next().ok_or_else(|| anyhow!("--window needs a size, e.g. 1280x720"))?;
+                let (w, h) = s.split_once('x').ok_or_else(|| anyhow!("--window takes WxH"))?;
+                window = Some([w.parse()?, h.parse()?]);
+            }
+            // A PNG of the first output every few seconds, into a folder.
+            "--shots" => {
+                let dir = it.next().ok_or_else(|| anyhow!("--shots needs a folder"))?;
+                std::fs::create_dir_all(dir)?;
+                shots = Some((PathBuf::from(dir), 5.0));
             }
             other => bail!("unknown option `{other}`"),
         }
@@ -426,7 +576,12 @@ fn saver_cmd(rest: &[String]) -> Result<i32> {
         layover_hacks::rotation(&ids)
     }
     .map_err(|e| anyhow!(e))?;
-    saver::run(&cfg, saver::Options { hacks, run_for, audition: false })?;
+    #[cfg(target_os = "linux")]
+    if window.is_none() {
+        saver::run(&cfg, saver::Options { hacks, run_for, audition: false })?;
+        return Ok(0);
+    }
+    window::run(&cfg, window::Options { hacks, run_for, window, shots })?;
     Ok(0)
 }
 
@@ -452,7 +607,7 @@ fn thumbs_cmd(rest: &[String]) -> Result<i32> {
         .collect();
     // Stable: the rest keep their order.
     hacks.sort_by_key(|h| first.iter().position(|id| *id == h.id).unwrap_or(first.len()));
-    let canvas = daemon::hyprland_request("j/monitors")
+    let canvas = desk::hyprland_request("j/monitors")
         .and_then(|j| canvas_from_hyprland(&j))
         .unwrap_or([2560.0, 1440.0]);
     let size = size_for(canvas, THUMB_WIDTH);
@@ -502,7 +657,7 @@ fn wear_cmd(rest: &[String]) -> Result<i32> {
     let hacks = layover_hacks::rotation(&args.ids).map_err(|e| anyhow!(e))?;
     let desk = args
         .desk
-        .or_else(|| daemon::hyprland_request("j/monitors").and_then(|j| desk_from_hyprland(&j)))
+        .or_else(|| desk::hyprland_request("j/monitors").and_then(|j| desk_from_hyprland(&j)))
         .unwrap_or_else(wear::Desk::g9);
     std::fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
     let gpu = layover_hacks::gpu::Gpu::headless()?;

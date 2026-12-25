@@ -261,3 +261,27 @@ gap = 8.0
 #   font = "JetBrains Mono"
 # from and accent are still read but ignored: the colors are the shared
 # palette (@define-color ba_accent in a style.css overrides the accent).
+
+[warm]
+# The night light: warm the screens in the evening and clear them in the
+# morning, fading over `fade` so it never jumps. The drawer turns it off
+# until morning in one click. The color is set where the compositor sends
+# it to the screen (wlr-gamma-control), so screenshots and recordings keep
+# the true colors; only your eyes see the warmth.
+enabled = false
+
+# The color at full warmth, in kelvin: 6500 is daylight, 4000 a soft
+# evening, 2700 a desk lamp. 1900 to 6500.
+kelvin = 4000
+
+# When the warming starts and when the clearing starts: "HH:MM", or
+# "sunset" and "sunrise" with `place` set.
+from = "20:00"
+until = "07:00"
+
+# How long each fade takes, 1m to 3h.
+fade = "30m"
+
+# [latitude, longitude] in degrees, for "sunset" and "sunrise". Empty when
+# both are clock times.
+place = []

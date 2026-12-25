@@ -117,6 +117,25 @@ installed:
 `[feeds]` in the config names each tool's command, turns one off with `[]`,
 and turns the holds and cheap mode off.
 
+## The night light
+
+Turn on `[warm]` and Layover warms the screens in the evening and clears
+them in the morning, fading over half an hour so it never jumps: from
+20:00 to 07:00 as shipped, or from sunset to sunrise where you set
+`warm.place`. The drawer's Night light card turns it off until morning in
+one click. It tints where the compositor sends the picture to the screen,
+so screenshots and recordings keep their true colors, and it steps aside
+while Lineside picks a color.
+
+```toml
+[warm]
+enabled = true
+kelvin = 4000          # 6500 is daylight; lower is warmer
+from = "sunset"        # or "20:00"
+until = "07:00"        # or "sunrise"
+place = [40.71, -74.01]
+```
+
 ## Install
 
 **On Arch**, add [Lamproom/pkgbuilds](https://github.com/Lamproom/pkgbuilds#install) to your paru config once, then:
@@ -187,6 +206,31 @@ layover doctor             # says so when the daemon is another build
 ```
 
 Until the restart, the old daemon keeps starting the saver it was built with.
+
+### Windows and macOS
+
+On Windows and macOS Layover is the saver alone: the same hacks, care pass
+and wear limits, drawn fullscreen on every monitor until a key, a click or
+the mouse moves. There is no daemon, lamp, drawer or lock there; the
+system's own screensaver settings decide when it starts and the system
+locks.
+
+**On Windows**, the [releases](https://github.com/Lamproom/layover/releases)
+have `layover-x86_64-pc-windows-msvc.zip`. Copy `layover.exe` to
+`C:\Windows\System32\layover.scr` (a screensaver is an exe named `.scr`) and
+pick Layover under Settings, Personalization, Lock screen, Screen saver.
+It runs the `/s` the system passes; the small preview (`/p`) stays blank and
+Settings (`/c`) prints where `layover.toml` lives
+(`%APPDATA%\layover\layover.toml`). It draws with DirectX 12 (or Vulkan).
+
+**On macOS** it builds from source (`cargo build --release --locked -p
+layover`) and draws with Metal; `layover saver` shows it now. macOS
+doesn't start it on idle yet (that needs a `.saver` bundle), so there it is
+a saver you run by hand or from a hot corner script.
+
+`layover saver --hack <id> --window 1280x720 --shots <dir>` shows hacks in a
+plain window on any of the three and writes a PNG every five seconds, which
+is how a port is checked without watching it.
 
 ## Locking, and a YubiKey on the lock screen
 
@@ -270,6 +314,7 @@ layover now | stop             start or stop the saver
 layover hold 1h | release      hold the line, or end the hold
 layover hold +15m | -15m       lengthen or shorten your hold
 layover next [<id>]            start the next run with a hack, or skip the one up next
+layover warm off | on          turn the night light off until morning, or back on
 layover check                  check the config and list loosened values
 layover doctor                 check the setup (exits 1 when something is broken)
 layover hacks                  list the hacks (* in the rotation, ** starred)
@@ -328,7 +373,12 @@ layover thumbs [--force]       draw the drawer's thumbnails (the drawer runs it 
 | `far-meridian` | Procedural worlds turning through day and night as they drift across the dark: seas and cities, rust deserts, ice, ringed giants and lava (after GLPlanet by David Konerding). |
 | `hive-wire` | Glowing wires crawl cell to cell across a slowly turning honeycomb, branching out from a few sparks and fading behind their own front (after Hextrail by Jamie Zawinski). |
 | `gear-train` | Involute gears meshing in an open trio, a planetary set and a compound train, tumbling slowly as they drift across the dark (after Gears by Jamie Zawinski, after Brian Paul's glxgears). |
+| `twisting-puzzle` | A six-color twisting cube scrambles itself one face turn at a time, then solves itself in reverse, tumbling as it drifts across the dark (after Rubik by Vadim Konovalov). |
 | `guards-lantern` | A guard's lantern searches a dark platform, and your pictures show only where its light falls (after Spotlight by Rick Schultz). Needs `[saver] images` or `[saver.immich]`. |
+| `raking-light` | Your pictures as a relief in a dark room, every ridge catching a low lamp as it circles past (after Bumps by Shane Smith). Needs `[saver] images` or `[saver.immich]`. |
+| `rain-glass` | Your pictures behind a dark windowpane in the rain, bent by each drop's spreading rings (after Ripples by Tom Hammersley). Needs `[saver] images` or `[saver.immich]`. |
+| `loupe` | Two watchmaker's lenses wander over your pictures in the dark, each magnifying what lies under it (after Zoom by James Macnicol). Needs `[saver] images` or `[saver.immich]`. |
+| `photo-pile` | Prints of your pictures drop one by one onto a dark table under a drifting lamp, each a little askew, the oldest leaving as the next lands (after Photopile by Jens Kilian). Needs `[saver] images` or `[saver.immich]`. |
 | `departure-board` | Split-flap rows from the other tools on the desk. Text-heavy, so it drifts, flaps and hands off after 3 minutes. |
 | `cipher-rain` | Strands of signal marks raining down columns at five depths as the camera drifts between them (after GLMatrix and XMatrix by Jamie Zawinski). Text-heavy, so it hands off after 3 minutes. |
 | `dispatch-crawl` | A dispatch from the night line crawling up a plane tipped back toward the stars and fading into the distance (after Starwars by Jamie Zawinski and Claudio Matsuoka). Text-heavy, so it hands off after 3 minutes. |

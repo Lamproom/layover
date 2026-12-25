@@ -13,5 +13,6 @@ pub mod protocol;
 pub mod span;
 pub mod state;
 pub mod thumbs;
+pub mod warm;
 pub mod waybar;
 pub mod wear_cache;

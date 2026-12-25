@@ -52,6 +52,25 @@ pub struct Snapshot {
     /// Today so far, since the daemon started.
     #[serde(default)]
     pub day: Day,
+    /// The night light, when it is turned on in the config.
+    #[serde(default)]
+    pub warm: Option<WarmView>,
+}
+
+/// The night light, worded for the drawer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WarmView {
+    /// How warm the screens are now, 0 to 100.
+    pub percent: u8,
+    /// "Warm", "Warming", "Clearing", "Clear", "Off until 07:00", "Paused
+    /// while you pick a color" or why it can't.
+    pub headline: String,
+    /// "4000 K from 20:00, clear from 07:00, 30m fades".
+    pub summary: String,
+    /// Turned off until morning: the drawer offers "Back on".
+    pub off: bool,
+    /// The compositor can't set the color.
+    pub unavailable: bool,
 }
 
 /// Where the stations sit on the rail, in minutes from the last input;

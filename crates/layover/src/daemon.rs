@@ -28,6 +28,8 @@ use std::sync::atomic::AtomicU32;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
+pub(crate) use crate::desk::{command_output, hyprland_request, hyprland_socket};
+
 pub enum Msg {
     Idled(Station),
     /// The idle probe fired: no input for `wayland::PROBE_SECS`.
@@ -76,6 +78,12 @@ pub enum Msg {
     OutputAdded,
     /// The compositor refused to change an output's power.
     PowerFailed,
+    /// An output's gamma ramp size arrived: the night light can tint it.
+    GammaReady,
+    /// An output refused the night light (by global name).
+    GammaRefused(u32),
+    /// Lineside's color picker opened (true) or closed.
+    Picking(bool),
 }
 
 const TICK: Duration = Duration::from_secs(5);
@@ -156,6 +164,7 @@ struct Daemon {
     /// Savers subscribed to the line, and the last update they got.
     line_watchers: Vec<(u64, Sender<String>)>,
     last_line: String,
+    warm: crate::nightlight::NightLight,
 }
 
 /// Seconds since boot, suspend included, so a time kept through a sleep
@@ -276,6 +285,14 @@ pub fn run(cfg: Config, problems: Vec<String>) -> Result<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or_default();
+    let warm = crate::nightlight::NightLight::new(&cfg.warm, offer.gamma);
+    if cfg.warm.enabled {
+        if offer.gamma {
+            crate::nightlight::watch_picker(tx.clone());
+        } else {
+            log("the compositor has no wlr-gamma-control: the night light can't warm the screens");
+        }
+    }
     let wear_keys = layover_hacks::HACKS
         .iter()
         .map(|h| (h.id, layover_hacks::wear::key(h, &cfg.care)))
@@ -318,6 +335,7 @@ pub fn run(cfg: Config, problems: Vec<String>) -> Result<()> {
         desk: Desk::default(),
         line_watchers: Vec::new(),
         last_line: String::new(),
+        warm,
     };
     if let Some(first) = problems.first() {
         let more = match problems.len() {
@@ -396,7 +414,10 @@ impl Daemon {
     fn serve(&mut self, rx: Receiver<Msg>) -> Result<()> {
         let mut next_tick = Instant::now() + TICK;
         loop {
-            let wait = next_tick.saturating_duration_since(Instant::now());
+            let mut wait = next_tick.saturating_duration_since(Instant::now());
+            if self.warm.moving() {
+                wait = wait.min(Duration::from_millis(50));
+            }
             match rx.recv_timeout(wait) {
                 Ok(msg) => self.handle(msg)?,
                 Err(RecvTimeoutError::Timeout) => {}
@@ -425,7 +446,18 @@ impl Daemon {
                     unsafe { libc::kill(pid as i32, libc::SIGKILL) };
                 }
             }
+            self.step_warm();
             self.publish();
+        }
+    }
+
+    /// Move the night light along and send the screens' color when it
+    /// changed.
+    fn step_warm(&mut self) {
+        if let Some(tint) = self.warm.step()
+            && !self.screens.tint(tint)
+        {
+            self.warm.refused();
         }
     }
 
@@ -461,7 +493,17 @@ impl Daemon {
                 self.sleeping = Some(done);
                 self.step(Event::Sleep);
             }
-            Msg::OutputAdded => self.step(Event::OutputAdded),
+            Msg::OutputAdded => {
+                self.warm.resend(true);
+                self.screens.retry_tint();
+                self.step(Event::OutputAdded);
+            }
+            Msg::GammaReady => self.warm.resend(false),
+            Msg::GammaRefused(name) => {
+                self.screens.drop_tint(name);
+                self.warm.refused();
+            }
+            Msg::Picking(on) => self.warm.set_picking(on),
             Msg::PowerFailed => {
                 log("the compositor refused to change an output's power");
                 self.step(Event::OutputAdded);
@@ -499,6 +541,16 @@ impl Daemon {
                 let done = match &req {
                     Request::Rotation { hack, weight } => Some(self.set_weight(hack, *weight)),
                     Request::Next { hack } => Some(self.set_next(hack.as_deref())),
+                    Request::Warm { on } => {
+                        if self.warm.enabled() {
+                            self.warm.set_off(!on);
+                            Some(Ok(()))
+                        } else {
+                            Some(Err(anyhow::anyhow!(
+                                "the night light is off in layover.toml (warm.enabled)"
+                            )))
+                        }
+                    }
                     _ => None,
                 };
                 if let Some(result) = done {
@@ -517,7 +569,7 @@ impl Daemon {
                     | Request::Board
                     | Request::Line
                     | Request::Audition => None,
-                    Request::Rotation { .. } | Request::Next { .. } => None,
+                    Request::Rotation { .. } | Request::Next { .. } | Request::Warm { .. } => None,
                     Request::Hold { secs } => Some(Event::Hold { secs }),
                     Request::Extend { secs } => Some(Event::Extend { secs }),
                     Request::Release => Some(Event::Release),
@@ -869,7 +921,8 @@ impl Daemon {
             })
             .collect();
         let midnight = crate::log::midnight_at(started + self.now()) as i64 - started as i64;
-        let snapshot = self.model.snapshot(&clock, hack, hacks, up_next, midnight);
+        let mut snapshot = self.model.snapshot(&clock, hack, hacks, up_next, midnight);
+        snapshot.warm = self.warm.view();
         serde_json::to_string(&BoardEvent::Snapshot { snapshot: Box::new(snapshot) })
             .expect("a snapshot is plain data")
     }
@@ -963,68 +1016,6 @@ fn spawn_detached(cmd: &[String], what: &str) {
             });
         }
         Err(e) => log(&format!("can't run the {what} command `{prog}`: {e}")),
-    }
-}
-
-/// Where Hyprland's request socket is, for a session it runs.
-pub(crate) fn hyprland_socket() -> Option<PathBuf> {
-    let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
-    let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
-    Some(std::path::Path::new(&runtime).join("hypr").join(sig).join(".socket.sock"))
-}
-
-/// Ask Hyprland's socket. None when not under Hyprland or it doesn't answer
-/// within 2 seconds.
-pub(crate) fn hyprland_request(req: &str) -> Option<String> {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut s = UnixStream::connect(hyprland_socket()?).ok()?;
-    s.set_write_timeout(Some(Duration::from_secs(2))).ok()?;
-    s.write_all(req.as_bytes()).ok()?;
-    let mut out = Vec::new();
-    let mut buf = [0u8; 16 * 1024];
-    loop {
-        let left = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())?;
-        s.set_read_timeout(Some(left)).ok()?;
-        match s.read(&mut buf).ok()? {
-            0 => return String::from_utf8(out).ok(),
-            n => out.extend_from_slice(&buf[..n]),
-        }
-    }
-}
-
-/// A program's stdout, or None if it is missing, fails or takes over 3 s.
-pub(crate) fn command_output(prog: &str, args: &[&str]) -> Option<String> {
-    let mut child = Command::new(prog)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    // A descendant can keep stdout open after the program ends, so the
-    // reader is waited for no longer than the program.
-    let (tx, text) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = stdout.read_to_string(&mut s);
-        let _ = tx.send(s);
-    });
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => {
-                let left = deadline.saturating_duration_since(Instant::now());
-                return text.recv_timeout(left.max(Duration::from_millis(100))).ok();
-            }
-            Ok(Some(_)) => return None,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
     }
 }
 

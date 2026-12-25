@@ -400,6 +400,34 @@ heat map PNG of the sparse one and keeps a row per hack in `wear.json`. A row sa
 (`key`: the hack's shader, the renderer, the test and the care values), for how
 many minutes and when; a row whose key no longer matches is stale.
 
+## The night light
+
+`[warm]`, off as shipped. The daemon warms the screens in the evening and
+clears them in the morning: from `warm.from` (a clock time, or `"sunset"` with
+`warm.place = [latitude, longitude]`) the color moves to `warm.kelvin` over
+`warm.fade`, and from `warm.until` (or `"sunrise"`) it moves back over the
+same fade. The fade is followed a step at a time from the 5 second tick, so
+it never jumps; a night shorter than the fade clears from wherever it got.
+
+It sets the color where the compositor sends each output to the screen, with
+`zwlr_gamma_control_manager_v1`: no other program runs for it, screenshots
+and recordings keep the true colors, and the compositor takes the color
+back the moment the daemon exits. One program holds an output's gamma at a
+time; when another (hyprsunset, a calibration tool) has it, the output
+refuses, the log and the drawer say so, and Layover tries again when an
+output is added. A new output (a relink, the G9's halves coming back) is
+tinted as soon as the compositor says its ramp size.
+
+The drawer's Night light card says where it is ("Warm until 07:00",
+"Warming", "Clear until 20:00") and has one button: Off until morning, which
+holds it clear until the end of the night that is on (or of tonight, by day),
+and Back on. `layover warm off|on` does the same, and the hold survives a
+daemon restart (`warm-off` in the state directory). While Lineside's color
+picker is open (its `lineside-picker` layer, seen on Hyprland's event socket)
+the color is handed back at once so you pick by true colors, and it returns
+over two seconds when the picker closes. A click, a daemon started at night
+and the picker closing all move at that same pace.
+
 ## Config
 
 `[lamp]` sets how loudly the lamp shows each thing that keeps a station
@@ -442,7 +470,7 @@ defaults.
   and its hacks, whether the daemon is this build, the picture source (`[saver.immich]` with matching count and
   any unmatched `people` or `albums` names, or `[saver] images`), the daemon (a
   `status` request) and `layover.service`, the compositor's `ext_idle_notifier_v1`, `zwlr_layer_shell_v1` and
-  `zwlr_output_power_manager_v1` (or `line.dark_command`), a Vulkan adapter,
+  `zwlr_output_power_manager_v1` (or `line.dark_command`), `zwlr_gamma_control_manager_v1` when the night light is on, a Vulkan adapter,
   `pactl`, Hyprland's socket when `holds.inhibitors` is on, the lock and dark
   commands (and hyprlock's config, without which it can't lock), logind, the feeds, the waybar module, `layover-board` and GTK 4 with
   gtk4-layer-shell. It changes nothing and exits 1 when a check fails.
@@ -482,7 +510,9 @@ bar-anchor's `Anchor` or absent to center it), `{"cmd":"board"}`,
 `never`, `sometimes` or `often`), `{"cmd":"audition"}` (holds the line
 until the connection closes), `{"cmd":"extend","secs":N}` (lengthen
 your hold by `N` seconds, or shorten it with a negative `N`; one that reaches
-zero is released) and `{"cmd":"next","hack":ID}` (`hack` absent skips). Replies
+zero is released), `{"cmd":"next","hack":ID}` (`hack` absent skips) and
+`{"cmd":"warm","on":B}` (the night light: `false` turns it off until
+morning, `true` back on). Replies
 are a lamp `{"text","alt","class","tooltip"}` or `{"error"}`.
 
 `line` keeps the connection open for the saver and sends
@@ -497,8 +527,9 @@ show waiting for a drawer that was starting, then a line per event:
 `{"event":"toggle"|"show","anchor":A}` or `{"event":"hide"}`. The snapshot
 (`layover_core::board::Snapshot`) carries the lamp, the state and its
 headline, the reason, the timings, the stations of the rail, the loosened
-values with their reasons, whether a manual hold runs, the hack on screen
-and the history, every string already worded.
+values with their reasons, whether a manual hold runs, the hack on screen,
+the history and the night light (`warm`, absent while it is off in the
+config), every string already worded.
 
 ## The drawer
 
