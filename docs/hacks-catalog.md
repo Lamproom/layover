@@ -126,7 +126,9 @@ past. Layover never grabs the desktop: Tier I hacks read only from the
 picture folder `[saver] images` or `[saver.immich]` (mutually exclusive), sit out
 of the rotation when unset, empty or out of reach, and still run through the
 care pass and the wear test. Guard's Lantern (after Spotlight) is the first,
-and the template for the rest.
+and the template for the rest. Raking Light (after Bumps), Rain Glass (after
+Ripples), Watchmaker's Loupe (after Zoom) and Photo Pile (after Photopile)
+followed.
 
 ### Picture hacks (Tier I)
 
