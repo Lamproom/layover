@@ -890,9 +890,9 @@ impl Saver {
             }
             renderer.reset_limiter();
             renderer.reset_state();
-            // Audition prepares each hack as it comes up: building all of
-            // them first would hold the first picture back.
-            let upfront = if self.audition.is_some() { 1 } else { self.hacks.len() };
+            // Prepare only the first two hacks upfront so startup stays fast;
+            // later hacks prepare lazily on demand (with `self.bad` fallback).
+            let upfront = if self.audition.is_some() { 1 } else { 2 };
             for hack in self.hacks.iter().take(upfront) {
                 // One hack a driver refuses must not cost the others.
                 if let Err(e) = renderer.prepare(hack) {

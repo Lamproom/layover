@@ -142,8 +142,8 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "bar-anchor"
-version = "0.7.0"
-source = "git+https://github.com/Lamproom/bar-anchor?tag=v0.7.0#f4dcbc8ac2dc80006021b03ac6bf21bf4552cc73"
+version = "0.8.0"
+source = "git+https://github.com/Lamproom/bar-anchor?tag=v0.8.0#506e7e287c14120a561c941ae66a3c97b90834cf"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -529,7 +529,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -823,7 +823,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 9.0.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1294,7 +1294,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "layover"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -1318,7 +1318,7 @@ dependencies = [
 
 [[package]]
 name = "layover-board"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-channel",
  "bar-anchor",
@@ -1330,7 +1330,7 @@ dependencies = [
 
 [[package]]
 name = "layover-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -1342,7 +1342,7 @@ dependencies = [
 
 [[package]]
 name = "layover-hacks"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2292,7 +2292,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2670,7 +2670,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

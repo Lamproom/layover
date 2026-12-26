@@ -23,6 +23,99 @@ const PAGE_SIZE: usize = 1000;
 const MAX_PEOPLE_PAGES: usize = 100;
 const MAX_SEARCH_PAGES: usize = 200;
 
+/// Starting failure backoff and cap for background Immich probes.
+pub const BACKOFF_START: Duration = Duration::from_secs(30);
+pub const BACKOFF_MAX: Duration = Duration::from_secs(15 * 60);
+
+/// Exponential failure backoff: 30s, 60s, 120s, 240s, 480s, capped at 15m.
+pub fn backoff_delay(failures: u32) -> Duration {
+    let shift = failures.min(16);
+    let secs = BACKOFF_START.as_secs().saturating_mul(1u64 << shift);
+    Duration::from_secs(secs.min(BACKOFF_MAX.as_secs()))
+}
+
+#[derive(Debug)]
+struct AuthRejected(u16);
+
+impl std::fmt::Display for AuthRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Immich rejected the API key (HTTP {})", self.0)
+    }
+}
+
+impl std::error::Error for AuthRejected {}
+
+fn is_auth_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|e| e.downcast_ref::<AuthRejected>().is_some())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct KeyScope {
+    base: String,
+    key_command: Vec<String>,
+    api_key: String,
+}
+
+/// Cached Immich availability probe for the daemon's background watcher.
+/// Reuses one `ureq::Agent` and caches the resolved API key until the config
+/// changes or Immich rejects it with HTTP 401/403.
+pub struct Probe {
+    agent: ureq::Agent,
+    cached_key: Option<(KeyScope, String)>,
+}
+
+impl Default for Probe {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Probe {
+    pub fn new() -> Self {
+        Self { agent: make_agent(HTTP_TIMEOUT), cached_key: None }
+    }
+
+    /// Check whether `[saver.immich]` currently returns at least one matching
+    /// picture. Re-runs `key_command` only when config changes or on 401/403.
+    pub fn check(&mut self, cfg: &Immich) -> Result<bool> {
+        let base = cfg.base_url().context("saver.immich.url is empty")?;
+        let scope = KeyScope {
+            base: base.clone(),
+            key_command: cfg.key_command.clone(),
+            api_key: cfg.api_key.clone(),
+        };
+        let (key, used_cached) = match self.cached_key.as_ref() {
+            Some((saved, k)) if saved == &scope => (k.clone(), true),
+            _ => {
+                let fresh = resolve_key(cfg)?;
+                self.cached_key = Some((scope.clone(), fresh.clone()));
+                (fresh, false)
+            }
+        };
+        match query_with(&self.agent, &base, &key, cfg, Some(1)) {
+            Ok(res) => Ok(!res.ids.is_empty()),
+            Err(err) if is_auth_error(&err) => {
+                self.cached_key = None;
+                if !used_cached {
+                    return Err(err);
+                }
+                let fresh = resolve_key(cfg)?;
+                self.cached_key = Some((scope, fresh.clone()));
+                match query_with(&self.agent, &base, &fresh, cfg, Some(1)) {
+                    Ok(res) => Ok(!res.ids.is_empty()),
+                    Err(e2) => {
+                        if is_auth_error(&e2) {
+                            self.cached_key = None;
+                        }
+                        Err(e2)
+                    }
+                }
+            }
+            Err(err) => Err(err),
+        }
+    }
+}
+
 /// What `layover doctor` learns from querying Immich.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
@@ -101,13 +194,16 @@ enum PostOutcome<T> {
     BadRequest,
 }
 
+struct QueryIds {
+    ids: Vec<String>,
+    missing_people: Vec<String>,
+    missing_albums: Vec<String>,
+}
+
 /// Whether `[saver.immich]` currently returns at least one matching picture.
 /// Runs a single-item query so the daemon's background probe stays light.
 pub fn has_any(cfg: &Immich) -> bool {
-    match query(cfg, Some(1)) {
-        Ok(res) => !res.session.ids.is_empty(),
-        Err(_) => false,
-    }
+    Probe::new().check(cfg).unwrap_or(false)
 }
 
 /// Inspect `[saver.immich]` for `layover doctor`: matching asset count and any
@@ -151,20 +247,34 @@ fn query(cfg: &Immich, limit: Option<usize>) -> Result<QueryResult> {
     let base = cfg.base_url().context("saver.immich.url is empty")?;
     let key = resolve_key(cfg)?;
     let agent = make_agent(HTTP_TIMEOUT);
+    let res = query_with(&agent, &base, &key, cfg, limit)?;
+    Ok(QueryResult {
+        session: Session { agent, base, key, ids: res.ids },
+        missing_people: res.missing_people,
+        missing_albums: res.missing_albums,
+    })
+}
 
+fn query_with(
+    agent: &ureq::Agent,
+    base: &str,
+    key: &str,
+    cfg: &Immich,
+    limit: Option<usize>,
+) -> Result<QueryIds> {
     let wanted_people = trim_nonempty(&cfg.people);
     let wanted_albums = trim_nonempty(&cfg.albums);
 
     let (person_ids, missing_people) = if wanted_people.is_empty() {
         (Vec::new(), Vec::new())
     } else {
-        resolve_people(&agent, &base, &key, &wanted_people)?
+        resolve_people(agent, base, key, &wanted_people)?
     };
 
     let (album_ids, missing_albums) = if wanted_albums.is_empty() {
         (Vec::new(), Vec::new())
     } else {
-        resolve_albums(&agent, &base, &key, &wanted_albums)?
+        resolve_albums(agent, base, key, &wanted_albums)?
     };
 
     // Guard against typos falling back to the unfiltered photo library.
@@ -173,10 +283,10 @@ fn query(cfg: &Immich, limit: Option<usize>) -> Result<QueryResult> {
     {
         Vec::new()
     } else {
-        search_ids(&agent, &base, &key, cfg, &person_ids, &album_ids, limit)?
+        search_ids(agent, base, key, cfg, &person_ids, &album_ids, limit)?
     };
 
-    Ok(QueryResult { session: Session { agent, base, key, ids }, missing_people, missing_albums })
+    Ok(QueryIds { ids, missing_people, missing_albums })
 }
 
 fn trim_nonempty(items: &[String]) -> Vec<String> {
@@ -276,9 +386,7 @@ fn redact(msg: &str, secret: &str) -> String {
 
 fn map_http_err(err: ureq::Error, key: &str) -> anyhow::Error {
     match err {
-        ureq::Error::StatusCode(code @ (401 | 403)) => {
-            anyhow!("Immich rejected the API key (HTTP {code})")
-        }
+        ureq::Error::StatusCode(code @ (401 | 403)) => anyhow::Error::new(AuthRejected(code)),
         ureq::Error::StatusCode(code) => anyhow!("Immich answered HTTP {code}"),
         ureq::Error::Timeout(_) => anyhow!("Immich timed out"),
         other => anyhow!("{}", redact(&other.to_string(), key)),
@@ -928,6 +1036,97 @@ mod tests {
         assert_eq!(pic.edge, 16);
         assert!((pic.aspect - 3.0).abs() < 0.01);
         assert_eq!(deck.count(), 1);
+    }
+
+    #[test]
+    fn backoff_curve_grows_exponentially_and_caps_at_fifteen_minutes() {
+        assert_eq!(backoff_delay(0), Duration::from_secs(30));
+        assert_eq!(backoff_delay(1), Duration::from_secs(60));
+        assert_eq!(backoff_delay(2), Duration::from_secs(120));
+        assert_eq!(backoff_delay(3), Duration::from_secs(240));
+        assert_eq!(backoff_delay(4), Duration::from_secs(480));
+        assert_eq!(backoff_delay(5), Duration::from_secs(900));
+        assert_eq!(backoff_delay(6), Duration::from_secs(900));
+        assert_eq!(backoff_delay(u32::MAX), Duration::from_secs(900));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_caches_key_until_auth_failure_or_config_change() {
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = std::env::temp_dir().join(format!("layover-immich-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let counter = dir.join("count");
+        let script = format!(
+            "n=$(cat '{p}' 2>/dev/null || echo 0); n=$((n+1)); echo \"$n\" > '{p}'; echo \"key-$n\"",
+            p = counter.display()
+        );
+
+        let mode = Arc::new(AtomicUsize::new(0));
+        let mode_srv = mode.clone();
+        let srv = MockServer::start(move |req| match mode_srv.load(Ordering::Relaxed) {
+            // 0: accept any key
+            0 => (
+                200,
+                "application/json",
+                br#"{"assets":{"items":[{"id":"img"}],"nextCursor":null}}"#.to_vec(),
+            ),
+            // 1: transient 503 (must NOT re-fetch key)
+            1 => (503, "text/plain", b"down".to_vec()),
+            // 2: accept only key-2 (rejects stale key-1 with 401)
+            2 => {
+                if req.api_key.as_deref() == Some("key-2") {
+                    (
+                        200,
+                        "application/json",
+                        br#"{"assets":{"items":[{"id":"img"}],"nextCursor":null}}"#.to_vec(),
+                    )
+                } else {
+                    (401, "text/plain", b"unauthorized".to_vec())
+                }
+            }
+            _ => (404, "text/plain", vec![]),
+        });
+
+        let mut cfg = Immich {
+            url: srv.url.clone(),
+            key_command: vec!["sh".into(), "-c".into(), script.clone()],
+            api_key: String::new(),
+            people: vec![],
+            albums: vec![],
+            favorites: false,
+        };
+        let mut probe = Probe::new();
+
+        assert!(probe.check(&cfg).unwrap());
+        assert!(probe.check(&cfg).unwrap());
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "1");
+
+        // Transient 503 keeps the cached key.
+        mode.store(1, Ordering::Relaxed);
+        assert!(probe.check(&cfg).is_err());
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "1");
+
+        // 401 clears the cached key, refreshes once, and retries with key-2.
+        mode.store(2, Ordering::Relaxed);
+        assert!(probe.check(&cfg).unwrap());
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "2");
+
+        // Config change invalidates the cached key.
+        let srv2 = MockServer::start(|_| {
+            (
+                200,
+                "application/json",
+                br#"{"assets":{"items":[{"id":"img"}],"nextCursor":null}}"#.to_vec(),
+            )
+        });
+        cfg.url = srv2.url.clone();
+        assert!(probe.check(&cfg).unwrap());
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "3");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

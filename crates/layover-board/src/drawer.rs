@@ -294,7 +294,18 @@ impl Board {
         self.drawer.window()
     }
 
+    /// Whether a background `layover wear` or `layover thumbs` job is active.
+    pub(crate) fn job_running(&self) -> bool {
+        self.measure.borrow().is_some() || self.thumbs_job.borrow().is_some()
+    }
+
     fn connect(self: &Rc<Self>) {
+        let w = Rc::downgrade(self);
+        self.drawer.on_hidden(move || {
+            if let Some(d) = w.upgrade() {
+                d.thumbs.evict_loops();
+            }
+        });
         let w = Rc::downgrade(self);
         self.tabs.connect_selected(move |tab| {
             if let Some(d) = w.upgrade() {

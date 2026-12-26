@@ -62,6 +62,45 @@ impl Feed {
             Feed::Tannoy => "TANNOY",
         }
     }
+
+    /// Map a Gantry lamp id (from `bar_anchor::catalog`) to a Layover feed.
+    pub fn from_gantry_id(id: &str) -> Option<Feed> {
+        match id.trim() {
+            "timetable" => Some(Feed::Timetable),
+            "switchyard" => Some(Feed::Switchyard),
+            "waybill" => Some(Feed::Waybill),
+            "broker" | "credential-broker" | "signal-box" => Some(Feed::SignalBox),
+            "roundhouse" => Some(Feed::Roundhouse),
+            "tablet" => Some(Feed::Tablet),
+            "logbook" => Some(Feed::Logbook),
+            "tannoy" => Some(Feed::Tannoy),
+            _ => None,
+        }
+    }
+}
+
+/// When a fallback `<app> bar` feed child needs to run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeedNeed {
+    /// Disabled (its configured command is empty).
+    Off,
+    /// Needed even while idle (holds or cheap mode depend on it).
+    Always,
+    /// Needed only while `layover saver` is active (board rows only).
+    SaverOnly,
+}
+
+/// Classify whether a fallback feed command runs while idle or only during saver runs.
+pub fn feed_need(feed: Feed, cfg: &crate::config::Feeds) -> FeedNeed {
+    if cfg.command(feed).is_empty() {
+        return FeedNeed::Off;
+    }
+    match feed {
+        Feed::Timetable if cfg.hold_meeting => FeedNeed::Always,
+        Feed::Logbook if cfg.hold_on_air => FeedNeed::Always,
+        Feed::Switchyard | Feed::Roundhouse if cfg.cheap => FeedNeed::Always,
+        _ => FeedNeed::SaverOnly,
+    }
 }
 
 /// One lamp line as waybar reads it. `class` may be a string or a list.
@@ -89,21 +128,105 @@ struct RawLamp {
     tooltip: Option<String>,
 }
 
-/// Read one line of a `bar` stream. None for anything that isn't a lamp.
-pub fn parse_lamp(line: &str) -> Option<LampLine> {
-    let raw: RawLamp = serde_json::from_str(line.trim()).ok()?;
+fn raw_to_lamp(raw: RawLamp) -> LampLine {
     let classes = match raw.class {
-        Some(serde_json::Value::String(s)) => vec![s],
-        Some(serde_json::Value::Array(a)) => {
-            a.into_iter().filter_map(|v| v.as_str().map(str::to_string)).collect()
-        }
+        Some(serde_json::Value::String(s)) => s.split_whitespace().map(str::to_string).collect(),
+        Some(serde_json::Value::Array(a)) => a
+            .into_iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .flat_map(|s| s.split_whitespace().map(str::to_string).collect::<Vec<_>>())
+            .collect(),
         _ => Vec::new(),
     };
-    Some(LampLine {
+    LampLine {
         text: strip_markup(raw.text.as_deref().unwrap_or_default()),
         classes,
         tooltip: strip_markup(raw.tooltip.as_deref().unwrap_or_default()),
-    })
+    }
+}
+
+/// Read one line of a `bar` stream. None for anything that isn't a lamp.
+pub fn parse_lamp(line: &str) -> Option<LampLine> {
+    let raw: RawLamp = serde_json::from_str(line.trim()).ok()?;
+    Some(raw_to_lamp(raw))
+}
+
+/// One NDJSON line received on Gantry's `subscribe_lamps` socket stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GantryLine {
+    /// Subscription acknowledgement (`{"reply":"ok"}`).
+    Ok,
+    /// Error reply (`{"reply":"error",...}` or `{"error":...}`), e.g. unsupported command.
+    Error,
+    /// A lamp frame mapped to one of Layover's feeds.
+    Lamp(Feed, LampLine),
+    /// A valid message for another lamp or an empty frame.
+    Ignored,
+    /// Malformed JSON or unrecognized envelope.
+    Invalid,
+}
+
+/// Parse one line from Gantry's `subscribe_lamps` NDJSON stream.
+pub fn parse_gantry_line(line: &str) -> GantryLine {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+        return GantryLine::Invalid;
+    };
+    let Some(obj) = v.as_object() else {
+        return GantryLine::Invalid;
+    };
+    if let Some(reply) = obj.get("reply").and_then(|r| r.as_str()) {
+        return match reply {
+            "ok" => GantryLine::Ok,
+            "error" => GantryLine::Error,
+            _ => GantryLine::Invalid,
+        };
+    }
+    if obj.contains_key("error") {
+        return GantryLine::Error;
+    }
+    let Some(id) = obj.get("id").and_then(|i| i.as_str()) else {
+        return GantryLine::Invalid;
+    };
+    let Some(feed) = Feed::from_gantry_id(id) else {
+        return GantryLine::Ignored;
+    };
+    let frame = obj.get("frame").unwrap_or(&v);
+    if frame.is_null() {
+        return GantryLine::Ignored;
+    }
+    if !frame.is_object() {
+        return GantryLine::Invalid;
+    }
+    match serde_json::from_value::<RawLamp>(frame.clone()) {
+        Ok(raw) => GantryLine::Lamp(feed, raw_to_lamp(raw)),
+        Err(_) => GantryLine::Invalid,
+    }
+}
+
+/// Tracks the last emitted [`Reading`] per feed so unchanged updates are skipped.
+#[derive(Clone, Debug, Default)]
+pub struct ReadingDedup {
+    last: BTreeMap<Feed, Reading>,
+}
+
+impl ReadingDedup {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns `Some(reading)` only when `reading` differs from the last one emitted for `feed`.
+    pub fn update(&mut self, feed: Feed, reading: Reading) -> Option<Reading> {
+        if self.last.get(&feed) == Some(&reading) {
+            return None;
+        }
+        self.last.insert(feed, reading.clone());
+        Some(reading)
+    }
+
+    /// Clears `feed`; returns `true` if a previous reading was stored.
+    pub fn clear(&mut self, feed: Feed) -> bool {
+        self.last.remove(&feed).is_some()
+    }
 }
 
 /// Drop Pango tags and the few entities waybar text uses.
@@ -508,5 +631,96 @@ mod tests {
             ["SWITCHYARD", "ROUNDHOUSE", "LOGBOOK"]
         );
         assert_eq!(desk(&m, false).cheap, None);
+    }
+
+    #[test]
+    fn gantry_lamp_ids_and_lines_map_to_feeds() {
+        assert_eq!(Feed::from_gantry_id("timetable"), Some(Feed::Timetable));
+        assert_eq!(Feed::from_gantry_id("switchyard"), Some(Feed::Switchyard));
+        assert_eq!(Feed::from_gantry_id("waybill"), Some(Feed::Waybill));
+        assert_eq!(Feed::from_gantry_id("broker"), Some(Feed::SignalBox));
+        assert_eq!(Feed::from_gantry_id("credential-broker"), Some(Feed::SignalBox));
+        assert_eq!(Feed::from_gantry_id("signal-box"), Some(Feed::SignalBox));
+        assert_eq!(Feed::from_gantry_id("roundhouse"), Some(Feed::Roundhouse));
+        assert_eq!(Feed::from_gantry_id("tablet"), Some(Feed::Tablet));
+        assert_eq!(Feed::from_gantry_id("logbook"), Some(Feed::Logbook));
+        assert_eq!(Feed::from_gantry_id("tannoy"), Some(Feed::Tannoy));
+        assert_eq!(Feed::from_gantry_id("layover"), None);
+
+        assert_eq!(parse_gantry_line(r#"{"reply":"ok"}"#), GantryLine::Ok);
+        assert_eq!(parse_gantry_line(r#"{"reply":"pong"}"#), GantryLine::Invalid);
+        assert_eq!(
+            parse_gantry_line(r#"{"reply":"error","message":"unknown cmd"}"#),
+            GantryLine::Error
+        );
+        assert_eq!(parse_gantry_line(r#"{"error":"unsupported"}"#), GantryLine::Error);
+        assert_eq!(
+            parse_gantry_line(r#"{"id":"points","frame":{"text":"50%"}}"#),
+            GantryLine::Ignored
+        );
+        assert_eq!(parse_gantry_line(r#"{"foo":"bar"}"#), GantryLine::Invalid);
+        assert_eq!(parse_gantry_line("not json"), GantryLine::Invalid);
+        assert_eq!(parse_gantry_line(r#"{"id":"broker","frame":42}"#), GantryLine::Invalid);
+        assert_eq!(parse_gantry_line(r#"{"id":"broker","frame":null}"#), GantryLine::Ignored);
+
+        let GantryLine::Lamp(feed, lamp) = parse_gantry_line(
+            r#"{"id":"credential-broker","frame":{"text":"2","class":"live urgent","tooltip":"t"}}"#,
+        ) else {
+            panic!("expected lamp");
+        };
+        assert_eq!(feed, Feed::SignalBox);
+        assert_eq!(lamp.text, "2");
+        assert_eq!(lamp.classes, ["live", "urgent"]);
+
+        let GantryLine::Lamp(flat_feed, flat_lamp) =
+            parse_gantry_line(r#"{"id":"tablet","text":"up","class":"held"}"#)
+        else {
+            panic!("expected flat lamp");
+        };
+        assert_eq!(flat_feed, Feed::Tablet);
+        assert!(flat_lamp.has("held"));
+    }
+
+    #[test]
+    fn reading_dedup_suppresses_unchanged_readings() {
+        let mut dedup = ReadingDedup::new();
+        let rec1 = read(Feed::Logbook, &lamp("logbook-recording"));
+        let rec2 = read(
+            Feed::Logbook,
+            &parse_lamp(r#"{"text":"00:24:14","class":["recording"],"tooltip":"On air"}"#).unwrap(),
+        );
+        let off = read(Feed::Logbook, &lamp("logbook-off"));
+
+        assert_eq!(dedup.update(Feed::Logbook, rec1.clone()), Some(rec1.clone()));
+        assert_eq!(dedup.update(Feed::Logbook, rec2), None);
+        assert_eq!(dedup.update(Feed::Logbook, off.clone()), Some(off));
+        assert!(dedup.clear(Feed::Logbook));
+        assert!(!dedup.clear(Feed::Logbook));
+        assert_eq!(dedup.update(Feed::Logbook, rec1.clone()), Some(rec1));
+    }
+
+    #[test]
+    fn feed_need_classifies_idle_saver_only_and_cheap_mode() {
+        let mut cfg = crate::config::Feeds::default();
+        assert_eq!(feed_need(Feed::Timetable, &cfg), FeedNeed::Always);
+        assert_eq!(feed_need(Feed::Logbook, &cfg), FeedNeed::Always);
+        assert_eq!(feed_need(Feed::Switchyard, &cfg), FeedNeed::Always);
+        assert_eq!(feed_need(Feed::Roundhouse, &cfg), FeedNeed::Always);
+        assert_eq!(feed_need(Feed::Waybill, &cfg), FeedNeed::SaverOnly);
+        assert_eq!(feed_need(Feed::SignalBox, &cfg), FeedNeed::SaverOnly);
+        assert_eq!(feed_need(Feed::Tablet, &cfg), FeedNeed::SaverOnly);
+        assert_eq!(feed_need(Feed::Tannoy, &cfg), FeedNeed::SaverOnly);
+
+        cfg.cheap = false;
+        assert_eq!(feed_need(Feed::Switchyard, &cfg), FeedNeed::SaverOnly);
+        assert_eq!(feed_need(Feed::Roundhouse, &cfg), FeedNeed::SaverOnly);
+
+        cfg.hold_meeting = false;
+        cfg.hold_on_air = false;
+        assert_eq!(feed_need(Feed::Timetable, &cfg), FeedNeed::SaverOnly);
+        assert_eq!(feed_need(Feed::Logbook, &cfg), FeedNeed::SaverOnly);
+
+        cfg.waybill.clear();
+        assert_eq!(feed_need(Feed::Waybill, &cfg), FeedNeed::Off);
     }
 }

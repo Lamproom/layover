@@ -29,6 +29,8 @@ pub struct Store {
     /// Bumped when a hack is drawn again: a decode that started before is
     /// thrown away.
     version: RefCell<HashMap<String, u32>>,
+    /// Bumped when decoded loops are evicted so in-flight loop decodes do not repopulate.
+    loop_gen: Cell<u64>,
     views: RefCell<HashMap<String, Vec<Weak<View>>>>,
 }
 
@@ -192,10 +194,10 @@ impl Store {
         let id = view.id.clone();
         self.loops.borrow_mut().insert(id.clone(), Slot::Loading);
         let path = ThumbIndex::file(&self.dir, &id, Shot::Loop);
-        let (store, version) = (self.clone(), self.version_of(&id));
+        let (store, version, loop_gen) = (self.clone(), self.version_of(&id), self.loop_gen.get());
         glib::spawn_future_local(async move {
             let frames = gio::spawn_blocking(move || cut(&path, n)).await.ok().flatten();
-            if store.version_of(&id) != version {
+            if store.loop_gen.get() != loop_gen || store.version_of(&id) != version {
                 return;
             }
             let frames = frames.map(Rc::new);
@@ -207,6 +209,27 @@ impl Store {
                 }
             }
         });
+    }
+
+    /// Drops decoded loops and dead view references, invalidating in-flight
+    /// loop decodes.
+    pub fn evict_loops(&self) {
+        self.loop_gen.set(self.loop_gen.get().wrapping_add(1));
+        self.loops.borrow_mut().clear();
+        self.played.borrow_mut().clear();
+        let mut views = self.views.borrow_mut();
+        for list in views.values_mut() {
+            list.retain(|weak| {
+                if let Some(v) = weak.upgrade() {
+                    v.playing.set(false);
+                    stop_timer(&v);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        views.retain(|_, list| !list.is_empty());
     }
 
     fn keep_loop(&self, id: &str, frames: Option<Frames>) {

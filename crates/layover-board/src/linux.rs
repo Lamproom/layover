@@ -138,8 +138,16 @@ pub fn main() -> glib::ExitCode {
             return;
         }
         // One drawer open at a time across the apps: another app's drawer
-        // opening closes this one.
-        let drawers = boot::join_drawers("layover", &tx, || Msg::OtherDrawerOpened);
+        // opening closes this one. Skip waking GTK while hidden.
+        let drawers = boot::join_drawers_when("layover", board.drawer.open_flag(), &tx, || {
+            Msg::OtherDrawerOpened
+        });
+        {
+            let weak = std::rc::Rc::downgrade(&board);
+            board.drawer.enable_idle_exit(app, Duration::from_secs(600), move || {
+                weak.upgrade().is_none_or(|b| !b.job_running())
+            });
+        }
         {
             let (drawer, app) = (board.drawer.clone(), app.clone());
             boot::on_terminate(move || drawer.quit(&app));

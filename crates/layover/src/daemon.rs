@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use layover_core::board::{BoardEvent, HackView};
 use layover_core::config::{Config, Weight};
 use layover_core::config_edit;
-use layover_core::feeds::{self, Desk, Feed, LampLine, LineUpdate, Reading};
+use layover_core::feeds::{self, Desk, Feed, LineUpdate, Reading};
 use layover_core::holds::HoldSnapshot;
 use layover_core::lamp::Lamp;
 use layover_core::paths;
@@ -49,8 +49,10 @@ pub enum Msg {
         pid: u32,
         status: String,
     },
-    /// A tool's lamp line, or None when its feed ended.
-    Feed(Feed, Option<LampLine>),
+    /// A tool's reading, or None when its feed ended, plus whether it came from Gantry.
+    Feed(Feed, Option<Reading>, bool),
+    /// Whether Gantry's `subscribe_lamps` stream is active (false means fallback mode).
+    GantryMode(bool),
     /// The saver subscribed to the line.
     LineWatch(u64, Sender<String>),
     /// A lamp or line subscriber's socket closed.
@@ -90,10 +92,8 @@ const TICK: Duration = Duration::from_secs(5);
 /// How often the holds are read while a drawer is connected.
 const HOLDS_EVERY: Duration = Duration::from_secs(30);
 
-/// How often the picture folder is looked at while it has pictures, and
-/// while it has none (a share that is down, an empty folder).
-const PICTURES_EVERY: Duration = Duration::from_secs(300);
-const PICTURES_RETRY: Duration = Duration::from_secs(30);
+/// How often the picture source is looked at while healthy or unconfigured.
+const PICTURES_EVERY: Duration = Duration::from_secs(30 * 60);
 
 /// How long a saver told to stop gets before it is killed.
 const STOP_WAIT: Duration = Duration::from_secs(3);
@@ -148,6 +148,10 @@ struct Daemon {
     /// Each hack's wear key under this config: a wear test of another shader,
     /// renderer or care is stale.
     wear_keys: BTreeMap<&'static str, String>,
+    /// Cached static hack metadata for board snapshots (rebuilt on weight changes).
+    hack_views: Vec<HackView>,
+    /// Gantry lamp subscriber or lazy fallback `<app> bar` child manager.
+    feeds: crate::feeds::Manager,
     /// Where in the rotation the next run starts.
     next_at: usize,
     /// A hack you asked to start the next run.
@@ -270,7 +274,7 @@ pub fn run(cfg: Config, problems: Vec<String>) -> Result<()> {
     }
 
     spawn_listener(listener, tx.clone());
-    crate::feeds::start(&cfg.feeds, &tx);
+    let feeds = crate::feeds::Manager::start(&cfg.feeds, &tx);
     crate::logind::start(&cfg, tx.clone());
     let lock_pid = Arc::new(AtomicU32::new(0));
     let ask = looker::start(&cfg, lock_pid.clone(), tx.clone());
@@ -293,12 +297,15 @@ pub fn run(cfg: Config, problems: Vec<String>) -> Result<()> {
             log("the compositor has no wlr-gamma-control: the night light can't warm the screens");
         }
     }
-    let wear_keys = layover_hacks::HACKS
+    let wear_keys: BTreeMap<&'static str, String> = layover_hacks::HACKS
         .iter()
         .map(|h| (h.id, layover_hacks::wear::key(h, &cfg.care)))
         .collect();
+    let hack_views = build_hack_views(&cfg.saver, &wear_keys);
     let mut d = Daemon {
         wear_keys,
+        hack_views,
+        feeds,
         model: Model::new(&cfg),
         cfg,
         screens,
@@ -606,11 +613,12 @@ impl Daemon {
             }
             Msg::Board(id, sender) => {
                 let snap = self.snapshot_line();
-                let mut ok = sender.send(snap).is_ok();
+                let mut ok = sender.send(snap.clone()).is_ok();
                 if let Some(p) = self.pending_board.take() {
                     ok &= sender.send(p).is_ok();
                 }
                 if ok {
+                    self.last_snapshot = snap;
                     self.boards.push((id, sender));
                 }
             }
@@ -620,30 +628,48 @@ impl Daemon {
             }
             Msg::BoardVisible(id, open) => {
                 if open {
-                    self.boards_open.insert(id);
-                    self.look(Look::Board);
+                    if !self.boards.iter().any(|(b, _)| *b == id) {
+                        return Ok(());
+                    }
+                    let snap = self.snapshot_line();
+                    if let Some((_, tx)) = self.boards.iter().find(|(b, _)| *b == id) {
+                        if tx.send(snap.clone()).is_ok() {
+                            self.boards_open.insert(id);
+                            self.last_snapshot = snap;
+                            self.look(Look::Board);
+                        } else {
+                            self.boards.retain(|(b, _)| *b != id);
+                            self.boards_open.remove(&id);
+                        }
+                    }
                 } else {
                     self.boards_open.remove(&id);
                 }
             }
-            Msg::Feed(feed, lamp) => {
-                match lamp {
-                    Some(l) => {
-                        self.readings.insert(feed, feeds::read(feed, &l));
+            Msg::GantryMode(active) => {
+                self.feeds.set_fallback(!active);
+                self.readings.clear();
+                self.recompute_desk();
+            }
+            Msg::Feed(feed, reading, from_gantry) => {
+                if self.cfg.feeds.command(feed).is_empty() {
+                    return Ok(());
+                }
+                if from_gantry != self.feeds.is_gantry() {
+                    return Ok(());
+                }
+                if self.readings.get(&feed) == reading.as_ref() {
+                    return Ok(());
+                }
+                match reading {
+                    Some(r) => {
+                        self.readings.insert(feed, r);
                     }
                     None => {
                         self.readings.remove(&feed);
                     }
                 }
-                let desk = feeds::desk(&self.readings, self.cfg.feeds.cheap);
-                if desk.cheap != self.desk.cheap {
-                    log(&match &desk.cheap {
-                        Some(why) => format!("cheap mode: {why}"),
-                        None => "full rate again".into(),
-                    });
-                    self.step(Event::Cheap { why: desk.cheap.clone() });
-                }
-                self.desk = desk;
+                self.recompute_desk();
             }
             Msg::Audition(on) => {
                 log(if on { "audition started" } else { "audition ended" });
@@ -665,6 +691,7 @@ impl Daemon {
                     if std::mem::take(&mut self.start_wanted) {
                         self.start_saver();
                     } else {
+                        self.feeds.set_saver_active(false);
                         self.step(Event::SaverExited);
                     }
                 }
@@ -690,6 +717,7 @@ impl Daemon {
             *c = cfg.saver.clone();
         }
         self.cfg.saver = cfg.saver;
+        self.hack_views = build_hack_views(&self.cfg.saver, &self.wear_keys);
         self.next_at %= rotation.len().max(1);
         self.rotation = rotation;
         Ok(())
@@ -770,10 +798,31 @@ impl Daemon {
         Ok(())
     }
 
+    fn recompute_desk(&mut self) {
+        let desk = feeds::desk(&self.readings, self.cfg.feeds.cheap);
+        if desk.cheap != self.desk.cheap {
+            log(&match &desk.cheap {
+                Some(why) => format!("cheap mode: {why}"),
+                None => "full rate again".into(),
+            });
+            self.step(Event::Cheap { why: desk.cheap.clone() });
+        }
+        self.desk = desk;
+    }
+
     fn step(&mut self, event: Event) {
+        let prev_phase = self.model.phase();
         let now = self.now();
         for effect in self.model.step(now, event) {
             self.apply(effect);
+        }
+        let new_phase = self.model.phase();
+        // Keep hidden drawers informed when entering saver or dark so they yield thumbnails.
+        if new_phase != prev_phase
+            && matches!(new_phase, Phase::Saver | Phase::Dark)
+            && !self.boards.is_empty()
+        {
+            self.push_boards();
         }
         // The lock is up, failed, or was never wanted: the sleep may go on.
         if !self.model.locking()
@@ -851,6 +900,7 @@ impl Daemon {
                 log(&format!("saver started (pid {pid})"));
                 self.saver_pid = Some(pid);
                 self.saver_started = Some(Instant::now());
+                self.feeds.set_saver_active(true);
                 let tx = self.tx.clone();
                 std::thread::spawn(move || {
                     let status = match child.wait() {
@@ -862,6 +912,7 @@ impl Daemon {
             }
             Err(e) => {
                 log(&format!("can't start the saver: {e}"));
+                self.feeds.set_saver_active(false);
                 self.step(Event::SaverExited);
             }
         }
@@ -887,13 +938,33 @@ impl Daemon {
             self.watchers.retain(|(_, w)| w.send(line.clone()).is_ok());
             self.last_lamp = Some(lamp);
         }
-        if !self.boards.is_empty() {
+        if !self.boards_open.is_empty() {
             let snap = self.snapshot_line();
             if snap != self.last_snapshot {
-                self.boards.retain(|(_, b)| b.send(snap.clone()).is_ok());
+                self.retain_boards(|b| b.send(snap.clone()).is_ok());
                 self.last_snapshot = snap;
             }
         }
+    }
+
+    fn retain_boards(&mut self, mut keep: impl FnMut(&Sender<String>) -> bool) {
+        let open = &mut self.boards_open;
+        self.boards.retain(|(id, tx)| {
+            let alive = keep(tx);
+            if !alive {
+                open.remove(id);
+            }
+            alive
+        });
+    }
+
+    fn push_boards(&mut self) {
+        if self.boards.is_empty() {
+            return;
+        }
+        let snap = self.snapshot_line();
+        self.retain_boards(|b| b.send(snap.clone()).is_ok());
+        self.last_snapshot = snap;
     }
 
     fn snapshot_line(&self) -> String {
@@ -905,21 +976,7 @@ impl Daemon {
             h.name.to_string()
         });
         let up_next = self.upcoming().iter().take(4).map(|h| h.id.to_string()).collect();
-        let hacks = layover_hacks::HACKS
-            .iter()
-            .map(|h| {
-                let (about, credit) = layover_core::board::split_about(h.about);
-                HackView {
-                    id: h.id.into(),
-                    name: h.name.into(),
-                    about,
-                    credit,
-                    weight: self.cfg.saver.weight(h.id),
-                    kind: layover_hacks::kind(h).into(),
-                    wear_key: self.wear_keys.get(h.id).cloned().unwrap_or_default(),
-                }
-            })
-            .collect();
+        let hacks = self.hack_views.clone();
         let midnight = crate::log::midnight_at(started + self.now()) as i64 - started as i64;
         let mut snapshot = self.model.snapshot(&clock, hack, hacks, up_next, midnight);
         snapshot.warm = self.warm.view();
@@ -930,8 +987,9 @@ impl Daemon {
     /// Delivers a show or toggle to the drawer, starting it when none is
     /// connected.
     fn send_board(&mut self, ev: BoardEvent) {
+        self.push_boards();
         let line = serde_json::to_string(&ev).expect("an event is plain data");
-        self.boards.retain(|(_, b)| b.send(line.clone()).is_ok());
+        self.retain_boards(|b| b.send(line.clone()).is_ok());
         if !self.boards.is_empty() {
             return;
         }
@@ -1019,23 +1077,60 @@ fn spawn_detached(cmd: &[String], what: &str) {
     }
 }
 
-/// Looks at the picture folder on a thread of its own: it may be a share,
-/// and a slow or absent one must never hold up the idle line.
+fn build_hack_views(
+    saver: &layover_core::config::Saver,
+    wear_keys: &BTreeMap<&'static str, String>,
+) -> Vec<HackView> {
+    layover_hacks::HACKS
+        .iter()
+        .map(|h| {
+            let (about, credit) = layover_core::board::split_about(h.about);
+            HackView {
+                id: h.id.into(),
+                name: h.name.into(),
+                about,
+                credit,
+                weight: saver.weight(h.id),
+                kind: layover_hacks::kind(h).into(),
+                wear_key: wear_keys.get(h.id).cloned().unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+/// Looks at the picture source on a thread of its own: it may be a share or
+/// an Immich server, and a slow or absent one must never hold up the idle line.
 fn watch_pictures(
     cfg: std::sync::Arc<std::sync::Mutex<layover_core::config::Saver>>,
     tx: Sender<Msg>,
 ) {
     std::thread::spawn(move || {
+        let mut probe = layover_hacks::immich::Probe::new();
+        let mut failures = 0u32;
         loop {
             let saver = match cfg.lock() {
                 Ok(c) => c.clone(),
                 Err(_) => return,
             };
-            let any = layover_hacks::pictures::available(&saver);
+            let (any, has_source) = if saver.immich.is_configured() {
+                (probe.check(&saver.immich).unwrap_or(false), true)
+            } else if saver.images_dir().is_some() {
+                (layover_hacks::pictures::available(&saver), true)
+            } else {
+                (false, false)
+            };
             if tx.send(Msg::Pictures(any)).is_err() {
                 return;
             }
-            std::thread::sleep(if any { PICTURES_EVERY } else { PICTURES_RETRY });
+            let delay = if any || !has_source {
+                failures = 0;
+                PICTURES_EVERY
+            } else {
+                let d = layover_hacks::immich::backoff_delay(failures);
+                failures = failures.saturating_add(1);
+                d
+            };
+            std::thread::sleep(delay);
         }
     });
 }
