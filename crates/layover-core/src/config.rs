@@ -37,6 +37,8 @@ pub struct Line {
     pub lock_command: Vec<String>,
     /// Lock before the machine sleeps (logind's PrepareForSleep).
     pub lock_before_sleep: bool,
+    /// How the dark darkens the screens.
+    pub dark_with: DarkWith,
     pub dark_command: Vec<String>,
     pub wake_command: Vec<String>,
 }
@@ -50,10 +52,22 @@ impl Default for Line {
             locked_dark: Span::mins(1),
             lock_command: vec!["hyprlock".into()],
             lock_before_sleep: true,
+            dark_with: DarkWith::Standby,
             dark_command: vec![],
             wake_command: vec![],
         }
     }
+}
+
+/// How the dark darkens the screens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DarkWith {
+    /// Every output's power goes off and the monitors go to standby.
+    Standby,
+    /// The outputs stay on and show black (a zero gamma ramp), for monitors
+    /// whose standby drops their link and comes back as a hotplug.
+    Black,
 }
 
 /// When the session locks.
@@ -872,6 +886,15 @@ impl Config {
             }
         }
 
+        if self.line.dark_with == DarkWith::Black && d.line.dark_with != DarkWith::Black {
+            out.push(Loosened {
+                key: "line.dark_with",
+                value: "black".into(),
+                shipped: "standby".into(),
+                concern: Concern::Power,
+                why: "The dark shows black instead of turning the screens off: the monitors never sleep, a backlight keeps drawing power, and an OLED never gets the standby time it uses for its own pixel refresh.",
+            });
+        }
         if !self.feeds.cheap && d.feeds.cheap {
             out.push(Loosened {
                 key: "feeds.cheap",
@@ -963,9 +986,10 @@ impl Config {
             LockAt::After(_) => format!("lock after {}", self.line.lock),
             LockAt::Off => "no lock".into(),
         };
-        let dark = match self.line.dark {
-            Span::After(_) => format!("screens off after {}", self.line.dark),
-            Span::Off => "screens never turn off".into(),
+        let dark = match (self.line.dark, self.line.dark_with) {
+            (Span::After(_), DarkWith::Standby) => format!("screens off after {}", self.line.dark),
+            (Span::After(_), DarkWith::Black) => format!("screens black after {}", self.line.dark),
+            (Span::Off, _) => "screens never turn off".into(),
         };
         let mut s = format!("{saver} · {lock} · {dark}");
         if let Some(first) = s.get_mut(0..1) {
@@ -1079,6 +1103,16 @@ mod tests {
         assert_eq!(l.len(), 1);
         assert_eq!(l[0].key, "care.max_drive");
         assert_eq!(l[0].concern, Concern::Panel);
+    }
+
+    #[test]
+    fn a_black_dark_is_loosening_and_an_unknown_one_is_refused() {
+        let cfg = Config::parse("[line]\ndark_with = \"black\"").unwrap();
+        assert_eq!(cfg.line.dark_with, DarkWith::Black);
+        let l = cfg.loosened();
+        assert_eq!(l.len(), 1);
+        assert_eq!((l[0].key, l[0].concern), ("line.dark_with", Concern::Power));
+        assert!(Config::parse("[line]\ndark_with = \"dim\"").is_err());
     }
 
     #[test]

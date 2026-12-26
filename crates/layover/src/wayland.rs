@@ -1,6 +1,7 @@
-//! The daemon's Wayland connection: idle notifications for each station and
-//! output power for the dark. It runs on its own thread and reports to the
-//! daemon's channel; output power is switched from the daemon's thread.
+//! The daemon's Wayland connection: idle notifications for each station,
+//! output power for the dark, and gamma for the night light and a black
+//! dark. It runs on its own thread and reports to the daemon's channel;
+//! output power and gamma are set from the daemon's thread.
 
 use crate::daemon::Msg;
 use anyhow::{Context, Result, anyhow};
@@ -100,9 +101,14 @@ pub struct Screens {
     outputs: Outputs,
     controls: Vec<zwlr_output_power_v1::ZwlrOutputPowerV1>,
     gamma_manager: Option<zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1>,
-    /// The night light's control on each output, while it tints.
+    /// The gamma control on each output, while the night light tints or
+    /// the dark shows black.
     gamma_controls: BTreeMap<u32, zwlr_gamma_control_v1::ZwlrGammaControlV1>,
     gamma: Gammas,
+    /// The night light's color; None while it hands the color back.
+    warm: Option<[f64; 3]>,
+    /// The dark shows black, over the night light's color.
+    black: bool,
 }
 
 impl Screens {
@@ -128,13 +134,40 @@ impl Screens {
         true
     }
 
-    /// Tint every output by `tint` (red, green and blue multipliers), or
-    /// with None hand the color back to the compositor. False when the
-    /// compositor has no gamma control. An output whose ramp size hasn't
-    /// arrived yet is tinted when it does (`Msg::GammaReady`).
+    /// The night light's color for every output (red, green and blue
+    /// multipliers), or with None hand the color back to the compositor.
+    /// While the dark shows black it is kept and sent when the black ends.
+    /// False when the compositor has no gamma control.
     pub fn tint(&mut self, tint: Option<[f64; 3]>) -> bool {
+        if self.gamma_manager.is_none() {
+            return false;
+        }
+        self.warm = tint;
+        self.send_gamma()
+    }
+
+    /// Show black on every output, or end the black and put the night
+    /// light's color back. False when the compositor has no gamma control.
+    pub fn black(&mut self, on: bool) -> bool {
+        if self.gamma_manager.is_none() {
+            return false;
+        }
+        self.black = on;
+        self.send_gamma()
+    }
+
+    /// The dark is showing black.
+    pub fn is_black(&self) -> bool {
+        self.black
+    }
+
+    /// Send the color the outputs should have now: black, the night light's
+    /// tint, or none (the color handed back). An output whose ramp size
+    /// hasn't arrived yet gets it when it does (`Msg::GammaReady`).
+    pub fn send_gamma(&mut self) -> bool {
         let Some(manager) = &self.gamma_manager else { return false };
-        let Some(tint) = tint else {
+        let want = if self.black { Some([0.0; 3]) } else { self.warm };
+        let Some(tint) = want else {
             for (_, c) in std::mem::take(&mut self.gamma_controls) {
                 c.destroy();
             }
@@ -301,6 +334,8 @@ pub fn start(cfg: &Config, tx: Sender<Msg>) -> Result<(Screens, Offer)> {
         gamma_manager,
         gamma_controls: BTreeMap::new(),
         gamma,
+        warm: None,
+        black: false,
     };
     Ok((screens, offer))
 }

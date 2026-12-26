@@ -87,8 +87,9 @@ release workflow refuses any other commit.
   (with the reason and, for a protective value, the warning) and the spec. A
   test fails when the example and the defaults disagree.
 - Hands off other programs: Layover reads Hyprland and pactl and never changes
-  their state. The only things it sends are output power, the user's lock
-  command and the user's own commands.
+  their state. The only things it sends are output power, gamma (the night
+  light and a black dark), the user's lock command and the user's own
+  commands.
 - The daemon never blocks on the saver or the lock: both are child processes.
 
 ## The line's privacy rule

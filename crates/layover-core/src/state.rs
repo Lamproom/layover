@@ -8,7 +8,7 @@
 use crate::board::{
     self, Day, DaySpan, HackView, HistoryView, HoldView, LooseView, Rail, Snapshot, StationView,
 };
-use crate::config::{AudioHold, Config, LampLevels, Level, LockAt};
+use crate::config::{AudioHold, Config, DarkWith, LampLevels, Level, LockAt};
 use crate::holds::HoldSnapshot;
 use crate::lamp::Lamp;
 use crate::span::{Span, format_duration};
@@ -174,6 +174,8 @@ struct Rules {
     saver_off: bool,
     /// `line.dark` or `line.locked_dark` is off: the screens may never rest.
     dark_off: bool,
+    /// The dark shows black instead of turning the screens off.
+    dark_black: bool,
     /// Something besides those is looser than shipped.
     other_loose: bool,
     levels: LampLevels,
@@ -246,6 +248,7 @@ impl Model {
                 loose: cfg.loosened().iter().map(|l| format!("{} = {}", l.key, l.value)).collect(),
                 saver_off: cfg.line.saver == Span::Off,
                 dark_off: cfg.line.dark == Span::Off || cfg.line.locked_dark == Span::Off,
+                dark_black: cfg.line.dark_with == DarkWith::Black,
                 other_loose: cfg.loosened().iter().any(|l| {
                     !(matches!(l.key, "line.saver" | "line.dark" | "line.locked_dark")
                         && l.value == Span::Off.to_string())
@@ -995,7 +998,14 @@ impl Model {
                 "saver"
             }
             Phase::Dark => {
-                lines.push("The screens are off.".to_string());
+                lines.push(
+                    if self.rules.dark_black {
+                        "The screens show black."
+                    } else {
+                        "The screens are off."
+                    }
+                    .to_string(),
+                );
                 lines.push(self.rules.summary.clone());
                 "dark"
             }

@@ -50,7 +50,7 @@ Three stations and a lock, measured from the last input:
 | --- | --- | --- |
 | Saver | `15m` | A hack starts on every output. Any input dismisses it. |
 | Lock | `dark` | The lock command runs (hyprlock until Layover's own lock), and counts once the lock is up. |
-| Dark | `1h` | Every output's power goes off. |
+| Dark | `1h` | Every output's power goes off, or with `line.dark_with = "black"` every output shows black. |
 
 `line.saver` and `line.dark` take a duration of at least `1m`, or `"off"`.
 `line.lock` takes a duration, `"dark"` (lock as the screens go off) or
@@ -79,6 +79,23 @@ monitor whose standby drops its link comes back lit) is turned off again 3
 seconds later, up to five times a dark; then the lamp says a screen keeps
 waking. A daemon that starts while every output is off starts in the dark, so
 the first input still wakes them.
+
+`line.dark_with` says how the dark darkens: `"standby"` (shipped) turns the
+outputs off as above; `"black"` keeps them on and sends every output a zero
+gamma ramp through `zwlr_gamma_control_manager_v1`, the control the night
+light uses. The ramp is applied where the compositor sends the output to
+the screen, so it covers the lock screen too, and the compositor
+takes it back the moment the daemon exits (the lock screen then shows until
+`line.locked_dark` darkens it again). It exists for monitors whose standby
+drops their link: waking one is a hotplug, and Hyprland 0.57 can disconnect
+every client when an output is removed and added again within a second. The
+black sits over the night light, which keeps its color underneath and gets
+it back on wake. An output added during a black dark goes black as soon as
+its ramp size arrives. Where the compositor has no gamma control, or an
+output refuses (another program holds its gamma), the dark falls back to
+standby and the log says so once. `"black"` is looser than shipped (power):
+the monitors never sleep, a backlight keeps drawing power, and an OLED
+never gets its standby pixel refresh.
 
 ### The lock
 

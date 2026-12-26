@@ -42,6 +42,19 @@ lock_command = ["hyprlock"]
 # something else locks it.
 lock_before_sleep = true
 
+# How the dark darkens the screens: "standby" turns every output off and
+# lets the monitors sleep; "black" keeps them on and shows black (a zero
+# gamma ramp, through wlr-gamma-control, over the lock screen too). Use
+# "black" for a monitor whose standby drops its link: it comes back as a
+# hotplug, and a compositor can take that badly (Hyprland 0.57 can drop
+# every client when an output flaps). "black" falls back to "standby" where
+# the compositor has no gamma control or another program holds an output's
+# gamma.
+# WARNING: "black" never lets the monitors sleep. A backlight keeps drawing
+# power all night, and an OLED never gets the standby time it uses for its
+# own pixel refresh.
+dark_with = "standby"
+
 # Only used when the compositor lacks wlr-output-power-management: commands
 # that turn the screens off and back on. Hyprland 0.55 and later, for example:
 #   dark_command = ["hyprctl", "dispatch", "hl.dsp.dpms({ action = \"off\" })"]

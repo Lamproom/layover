@@ -8,7 +8,7 @@ use crate::looker::{self, Look};
 use crate::wayland::{self, Screens};
 use anyhow::{Context, Result, bail};
 use layover_core::board::{BoardEvent, HackView};
-use layover_core::config::{Config, Weight};
+use layover_core::config::{Config, DarkWith, Weight};
 use layover_core::config_edit;
 use layover_core::feeds::{self, Desk, Feed, LineUpdate, Reading};
 use layover_core::holds::HoldSnapshot;
@@ -131,6 +131,11 @@ struct Daemon {
     last_lamp: Option<Lamp>,
     tx: Sender<Msg>,
     warned_no_power: bool,
+    /// Layover turned the outputs off (standby, or a black that fell back
+    /// to it), or found them off at start: waking must turn them on.
+    powered_off: bool,
+    /// The black dark fell back to standby once, and the log said why.
+    warned_no_black: bool,
     /// Drawers subscribed to snapshots (one, normally).
     boards: Vec<(u64, Sender<String>)>,
     last_snapshot: String,
@@ -257,6 +262,11 @@ pub fn run(cfg: Config, problems: Vec<String>) -> Result<()> {
             "no Hyprland socket to read idle inhibitors from: every idle inhibitor holds the line, holds.ignore can't apply",
         ),
     }
+    if cfg.line.dark_with == DarkWith::Black && !offer.gamma {
+        log(
+            "line.dark_with is \"black\" but the compositor has no wlr-gamma-control: the dark turns the screens off instead",
+        );
+    }
     if !offer.output_power {
         if cfg.line.dark_command.is_empty() {
             log(
@@ -324,6 +334,8 @@ pub fn run(cfg: Config, problems: Vec<String>) -> Result<()> {
         last_lamp: None,
         tx,
         warned_no_power: false,
+        powered_off: offer.all_off,
+        warned_no_black: false,
         boards: Vec::new(),
         last_snapshot: String::new(),
         pending_board: None,
@@ -503,12 +515,29 @@ impl Daemon {
             Msg::OutputAdded => {
                 self.warm.resend(true);
                 self.screens.retry_tint();
+                // An output that came back during a black dark goes black
+                // as soon as its ramp size arrives.
+                if self.screens.is_black() {
+                    self.screens.send_gamma();
+                }
                 self.step(Event::OutputAdded);
             }
-            Msg::GammaReady => self.warm.resend(false),
+            Msg::GammaReady => {
+                self.warm.resend(false);
+                if self.screens.is_black() {
+                    self.screens.send_gamma();
+                }
+            }
             Msg::GammaRefused(name) => {
                 self.screens.drop_tint(name);
                 self.warm.refused();
+                // That output would stay lit through the dark.
+                if self.screens.is_black() && !self.powered_off {
+                    self.black_fell_back(
+                        "an output refused the black (another program holds its gamma)",
+                    );
+                    self.standby(false);
+                }
             }
             Msg::Picking(on) => self.warm.set_picking(on),
             Msg::PowerFailed => {
@@ -848,7 +877,11 @@ impl Daemon {
                 crate::locker::start(&self.cfg.line.lock_command, &self.lock_pid, &self.tx);
             }
             Effect::ScreensOff => {
-                log("screens off");
+                log(if self.cfg.line.dark_with == DarkWith::Black {
+                    "screens black"
+                } else {
+                    "screens off"
+                });
                 self.power(false);
             }
             Effect::ScreensOn => {
@@ -859,7 +892,35 @@ impl Daemon {
         }
     }
 
+    /// Darken or wake the screens the way `line.dark_with` says.
     fn power(&mut self, on: bool) {
+        if self.cfg.line.dark_with == DarkWith::Black {
+            if self.screens.black(!on) {
+                // A standby from before (a fallback, or the screens found
+                // off at start) still needs the outputs turned back on.
+                if on && self.powered_off {
+                    self.standby(true);
+                }
+                return;
+            }
+            if !on {
+                self.black_fell_back("the compositor has no wlr-gamma-control");
+            }
+        }
+        self.standby(on);
+    }
+
+    /// Log, once per daemon, that a black dark turned the screens off.
+    fn black_fell_back(&mut self, why: &str) {
+        if !self.warned_no_black {
+            log(&format!("{why}: the dark turns the screens off instead of showing black"));
+            self.warned_no_black = true;
+        }
+    }
+
+    /// Turn every output's power off or on, or run the dark or wake command.
+    fn standby(&mut self, on: bool) {
+        self.powered_off = !on;
         if self.screens.set(on) {
             return;
         }

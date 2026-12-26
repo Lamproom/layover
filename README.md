@@ -81,6 +81,13 @@ is started again, a lock that doesn't come up is run again and never counts
 as locked, and a monitor that wakes itself in the dark is turned off again.
 While one of them keeps failing the moon turns amber or red (see [the lamp](#the-lamp)) and its tooltip says which.
 
+Some monitors drop their link in standby and come back as if replugged,
+which a compositor can take badly: on Hyprland 0.57 one such wake can close
+every open window. `dark_with = "black"` under `[line]` keeps those screens
+on and shows black instead, lock screen included, at the cost of the
+monitor never sleeping. Where it can't (no gamma control, or another
+program holds it) the screens turn off as usual.
+
 Some things hold the line: a window keeping the screen on (a video), an app
 recording from a microphone (a call), Logbook on air, a meeting about to
 start on Timetable (the saver only), and `layover hold`. Playing audio holds

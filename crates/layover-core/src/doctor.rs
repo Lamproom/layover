@@ -6,7 +6,7 @@
 //! Each check is one line: `ok`, `fail` (something Layover needs is missing
 //! or broken) or `info` (optional, or only worth knowing).
 
-use crate::config::{Config, LockAt};
+use crate::config::{Config, DarkWith, LockAt};
 use crate::span::Span;
 use std::path::PathBuf;
 
@@ -117,6 +117,20 @@ pub fn compositor(globals: &[(String, u32)], cfg: &Config, hyprland: bool) -> Ve
         ),
         (None, true) => Check::info("wlr-output-power-management", "missing; the dark is off"),
     });
+    if cfg.line.dark_with == DarkWith::Black && dark {
+        out.push(match version(GAMMA) {
+            Some(v) => Check::ok(
+                "wlr-gamma-control",
+                format!(
+                    "version {v}: the dark shows black (line.dark_with) and the screens stay on"
+                ),
+            ),
+            None => Check::info(
+                "wlr-gamma-control",
+                "missing: line.dark_with is \"black\" but the dark turns the screens off instead",
+            ),
+        });
+    }
     if cfg.warm.enabled {
         out.push(match version(GAMMA) {
             Some(v) => Check::ok(
