@@ -103,10 +103,17 @@ Mountain.
 Raymarchable: Superquadrics, Klein, Hypertorus, Moebius, Spheremonics,
 MirrorBlob, GLKnots, Splodesic, Sphereeversion.
 
-Meshes: Pipes, Gears, Molecule, Polyhedra, Hextrail, Cubenetic, CubeStack,
-Boxed, GLPlanet, Atlantis, Engine, Pinion, Rubik, GLSnake, CityFlow,
-Blocktube, Energystream, Skytentacles, Tronbit, Discoball, Crumbler,
-Hydrostat, Peepers, Raverhoop, Nakagin, Chompytower, Squirtorus, Covid19.
+Meshes (all 28 ported): Pipes (`conduit-run`), Gears (`gear-train`),
+Molecule (`valence-spin`), Polyhedra (`facet-bloom`), Hextrail (`hive-wire`),
+Cubenetic (`cube-waves`), CubeStack (`block-stack`), Boxed (`bounded-orbs`),
+GLPlanet (`far-meridian`), Atlantis (`deep-pod`), Engine (`piston-works`),
+Pinion (`clockwork-drift`), Rubik (`twisting-puzzle`), GLSnake (`hinge-snake`),
+CityFlow (`skyline-swell`), Blocktube (`block-tunnel`), Energystream
+(`pulse-conduit`), Skytentacles (`kelp-reach`), Tronbit (`poly-bit`),
+Discoball (`mirror-sphere`), Crumbler (`shard-cycle`), Hydrostat (`bell-drift`),
+Peepers (`wandering-eyes`), Raverhoop (`halo-weave`), Nakagin (`capsule-tower`),
+Chompytower (`notched-spire`), Squirtorus (`torus-coil`), Covid19
+(`crown-spore`).
 
 ### Text (T)
 

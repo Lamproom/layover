@@ -188,6 +188,34 @@ fn cube() -> MeshData {
     m
 }
 
+/// Right-isosceles triangular prism centered around the origin in `[-0.5, 0.5]^3`,
+/// with square faces along `-Z` and `+Y` and its sloped hypotenuse face along `(+Y -> -Z)`.
+pub fn wedge() -> MeshData {
+    let mut m = MeshData::default();
+    // Cross-section in YZ: right angle at (y=+0.5, z=-0.5), with square leg faces at
+    // z=-0.5 (outward normal -Z) and y=+0.5 (outward normal +Y), and the sloped
+    // hypotenuse joining (y=-0.5, z=-0.5) to (y=+0.5, z=+0.5) (normal normalize(0, -1, 1)).
+    let r0 = [-0.5f32, 0.5, -0.5]; // right-angle corner, -X
+    let r1 = [0.5f32, 0.5, -0.5]; // right-angle corner, +X
+    let a0 = [-0.5f32, -0.5, -0.5]; // bottom-back, -X
+    let a1 = [0.5f32, -0.5, -0.5]; // bottom-back, +X
+    let b0 = [-0.5f32, 0.5, 0.5]; // top-front, -X
+    let b1 = [0.5f32, 0.5, 0.5]; // top-front, +X
+
+    // Square face along -Z (outward normal [0, 0, -1])
+    push_flat_quad(&mut m, [a1, a0, r0, r1], [0.0, 0.0, -1.0]);
+    // Square face along +Y (outward normal [0, 1, 0])
+    push_flat_quad(&mut m, [r1, r0, b0, b1], [0.0, 1.0, 0.0]);
+    // Hypotenuse face (outward normal normalize(0, -1, 1))
+    let h_n = norm3([0.0, -1.0, 1.0]);
+    push_flat_quad(&mut m, [b1, b0, a0, a1], h_n);
+    // -X triangular cap (outward normal [-1, 0, 0])
+    push_tri(&mut m, [r0, a0, b0], [-1.0, 0.0, 0.0], [[0.0, 1.0], [0.0, 0.0], [1.0, 1.0]]);
+    // +X triangular cap (outward normal [1, 0, 0])
+    push_tri(&mut m, [r1, b1, a1], [1.0, 0.0, 0.0], [[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]]);
+    m
+}
+
 /// UV sphere of radius 0.5 with `segs` segments around and `rings` bands
 /// pole to pole, for a `MeshSource::Custom` that needs a finer silhouette
 /// than `MeshSource::Sphere`.
@@ -302,7 +330,8 @@ fn cylinder(segs: u32) -> MeshData {
     m
 }
 
-fn torus(major_r: f32, minor_r: f32, segs_maj: u32, segs_min: u32) -> MeshData {
+/// Torus in the XY plane with `major_r` center radius and `minor_r` tube radius.
+pub fn torus(major_r: f32, minor_r: f32, segs_maj: u32, segs_min: u32) -> MeshData {
     let mut m = MeshData::default();
     let stride = segs_min + 1;
     for i in 0..=segs_maj {
@@ -843,5 +872,37 @@ mod tests {
                 assert!((lo - spec.bore()).abs() < 1e-2, "{spec:?} bore at {lo}");
             }
         }
+    }
+
+    #[test]
+    fn wedge_is_valid_outward_closed_prism() {
+        let m = wedge();
+        m.validate().unwrap();
+        let mut max_r = 0.0f32;
+        for (i, v) in m.vertices.iter().enumerate() {
+            let n_len =
+                (v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2])
+                    .sqrt();
+            assert!((n_len - 1.0).abs() < 1e-3, "wedge vertex {i} non-unit normal {n_len}");
+            let r = (v.pos[0] * v.pos[0] + v.pos[1] * v.pos[1] + v.pos[2] * v.pos[2]).sqrt();
+            max_r = max_r.max(r);
+        }
+        assert!((0.80..=0.90).contains(&max_r), "wedge unexpected bounding radius {max_r}");
+        let mut signed_vol = 0.0f32;
+        for &[i0, i1, i2] in m.indices.as_chunks::<3>().0 {
+            let (a, b, c) =
+                (m.vertices[i0 as usize], m.vertices[i1 as usize], m.vertices[i2 as usize]);
+            let fn_raw = cross3(sub3(b.pos, a.pos), sub3(c.pos, a.pos));
+            let n_avg = [
+                a.normal[0] + b.normal[0] + c.normal[0],
+                a.normal[1] + b.normal[1] + c.normal[1],
+                a.normal[2] + b.normal[2] + c.normal[2],
+            ];
+            assert!(dot3(fn_raw, fn_raw).sqrt() > 1e-6, "wedge degenerate triangle");
+            assert!(dot3(fn_raw, n_avg) > 0.0, "wedge inward winding: fn={fn_raw:?} n={n_avg:?}");
+            signed_vol += dot3(a.pos, cross3(b.pos, c.pos)) / 6.0;
+        }
+        // Unit cube volume is 1.0; right-isosceles half-prism volume is 0.5.
+        assert!((signed_vol - 0.5).abs() < 1e-4, "wedge volume {signed_vol}");
     }
 }

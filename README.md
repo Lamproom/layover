@@ -374,6 +374,27 @@ layover thumbs [--force]       draw the drawer's thumbnails (the drawer runs it 
 | `hive-wire` | Glowing wires crawl cell to cell across a slowly turning honeycomb, branching out from a few sparks and fading behind their own front (after Hextrail by Jamie Zawinski). |
 | `gear-train` | Involute gears meshing in an open trio, a planetary set and a compound train, tumbling slowly as they drift across the dark (after Gears by Jamie Zawinski, after Brian Paul's glxgears). |
 | `twisting-puzzle` | A six-color twisting cube scrambles itself one face turn at a time, then solves itself in reverse, tumbling as it drifts across the dark (after Rubik by Vadim Konovalov). |
+| `cube-waves` | Nested rippling kinetic cube shells twisting in phase and gliding across the dark (after Cubenetic by Jamie Zawinski). |
+| `block-stack` | A conveyor of colorful cubes rising into a rotating staggered tower and tumbling away smoothly from the top (after CubeStack by Jamie Zawinski). |
+| `bounded-orbs` | A tumbling open 3D cage with colored spheres bouncing elastically inside its walls (after Boxed by Sander van Grieken). |
+| `deep-pod` | A pod of whales, dolphins and sharks swimming along sinusoidal currents in dark water (after Atlantis by Mark J. Kilgard). |
+| `piston-works` | A cutaway four-cylinder reciprocating engine with crank-slider rods, pistons and soft combustion pulses tumbling across the dark (after Engine by Ben Buxton, Ed Beroset and Jamie Zawinski). |
+| `clockwork-drift` | An endless scrolling watchmaker's ribbon of interlocking involute gears drifting across a tilted dark plane (after Pinion by Jamie Zawinski). |
+| `hinge-snake` | Twenty-four alternating colored triangular wedges folding smoothly between five classic 3D shapes across the dark (after GLSnake by Jamie Wilkinson, Andrew Bennetts and Peter Aylett). |
+| `skyline-swell` | Undulating ocean swells of dark architectural towers with lit crowns drifting past an orbiting camera (after CityFlow by Jamie Zawinski). |
+| `block-tunnel` | An endless flight down a gently winding tunnel lined with beveled glowing blocks fading out of fog (after Blocktube by Lars Damerow). |
+| `pulse-conduit` | Four braided curving spline conduits with luminous energy pulses racing along them across the dark (after Energystream by Eugene Sandulenko and Konrad "Yoghurt" Zagorowicz). |
+| `kelp-reach` | Four undulating 3D tentacles lined with inner domes drifting and curling across the dark (after Skytentacles by Jamie Zawinski). |
+| `poly-bit` | A tumbling crystalline Bit morphing smoothly between its nested idle core, a glowing Yes octahedron and a spiky No stellation (after Tronbit by Jamie Zawinski). |
+| `mirror-sphere` | A spinning mirror ball gliding across the dark while soft reflected light motes sweep behind it (after Discoball by Jamie Zawinski). |
+| `shard-cycle` | A faceted crystal cracking apart into swirling tumbling shards and smoothly reassembling across the dark (after Crumbler by Jamie Zawinski). |
+| `bell-drift` | Three bioluminescent articulated jellyfish pulsing gently and drifting across dark currents (after Hydrostat by Justin Windle and Jamie Zawinski). |
+| `wandering-eyes` | Floating eyes with fibrous irises and smooth blinking eyelids gliding and glancing across the dark (after Peepers by Jamie Zawinski). |
+| `halo-weave` | Concentric precessing gyroscopic hoops carrying softly chasing luminous beads across the dark (after Raverhoop by Jamie Zawinski). |
+| `capsule-tower` | A modernist twin-core capsule tower with sliding pods and warm dim porthole windows rotating across the dark (after Nakagin by Jamie Zawinski). |
+| `notched-spire` | Six counter-rotating toothed tiers of hex blocks meshing and parting as the spire tumbles across the dark (after Chompytower by Jamie Zawinski). |
+| `torus-coil` | An articulated segmented torus writhing along a knotted spine with a travelling wave across the dark (after Squirtorus by Jamie Zawinski). |
+| `crown-spore` | Sculptural spiky corona-virion spheres drifting and tumbling in deep microscopic fog (after Covid19 by Jamie Zawinski). |
 | `guards-lantern` | A guard's lantern searches a dark platform, and your pictures show only where its light falls (after Spotlight by Rick Schultz). Needs `[saver] images` or `[saver.immich]`. |
 | `raking-light` | Your pictures as a relief in a dark room, every ridge catching a low lamp as it circles past (after Bumps by Shane Smith). Needs `[saver] images` or `[saver.immich]`. |
 | `rain-glass` | Your pictures behind a dark windowpane in the rain, bent by each drop's spreading rings (after Ripples by Tom Hammersley). Needs `[saver] images` or `[saver.immich]`. |
