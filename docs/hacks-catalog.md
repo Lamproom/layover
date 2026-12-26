@@ -123,9 +123,13 @@ still; they need scrolling and a short clock or they are skipped.
 
 ### Image hacks (I)
 
-Distort, Ripples, Decayscreen, Spotlight, Zoom, Twang, Slip, BlitSpin,
-Rotzoomer, FlipScreen3D, Jigsaw, GLSlideshow, Photopile, Tessellimage,
-Carousel, Esper, Bumps, AnalogTV.
+All 18 ported: Distort (`glass-warp`), Ripples (`rain-glass`), Decayscreen
+(`melt-glass`), Spotlight (`guards-lantern`), Zoom (`loupe`), Twang
+(`spring-tiles`), Slip (`shear-drift`), BlitSpin (`quadrant-spin`), Rotzoomer
+(`roto-plane`), FlipScreen3D (`flip-plate`), Jigsaw (`puzzle-drift`),
+GLSlideshow (`night-slides`), Photopile (`photo-pile`), Tessellimage
+(`faceted-print`), Carousel (`picture-wheel`), Esper (`plate-scan`), Bumps
+(`raking-light`), AnalogTV (`cathode-set`).
 
 xscreensaver feeds these a grab of the desktop (`ext-image-copy-capture` or
 `wlr-screencopy` on Wayland), which would show open windows to anyone walking
@@ -133,9 +137,7 @@ past. Layover never grabs the desktop: Tier I hacks read only from the
 picture folder `[saver] images` or `[saver.immich]` (mutually exclusive), sit out
 of the rotation when unset, empty or out of reach, and still run through the
 care pass and the wear test. Guard's Lantern (after Spotlight) is the first,
-and the template for the rest. Raking Light (after Bumps), Rain Glass (after
-Ripples), Watchmaker's Loupe (after Zoom) and Photo Pile (after Photopile)
-followed.
+and the template for the rest.
 
 ### Picture hacks (Tier I)
 
@@ -186,7 +188,8 @@ What each family of image hacks needs from it:
 | Zoom, Distort, Ripples, Twang, Rotzoomer, Bumps, Esper, AnalogTV, BlitSpin, Tessellimage | 2 | one picture warped or lit in the fragment, crossfading to the next |
 | Decayscreen, Slip | 2 | Tier S: `step_state` seeds from `pic()` and lets the state decay and smear |
 | GLSlideshow | 2 | pan and zoom one picture, crossfade on `fade_secs` |
-| FlipScreen3D, Jigsaw | 2 | Tier M quads or pieces whose `mesh_surface` samples `pic()` at `in.uv` (or ray-cast in `hack()`) |
+| FlipScreen3D | 6, `fill: true` | Tier M slabs whose `mesh_surface` samples `pic()` at `in.uv` (front and back faces) |
+| Jigsaw | 2 | Tier M pieces whose `mesh_surface` cuts interlocking tabs and samples `pic()` across the board |
 | Photopile | 6 to 8, `fill: false` | each print a rotated rectangle of `pic_contain` size, newest on top, dropped in by `pic_age` |
 | Carousel | 8 to 12, `fill: true` | a ring of Tier M cards, each its own picture: `mesh_instance` puts the picture's offset from `pic_newest()` in the instance color and `mesh_surface` reads it back |
 

@@ -188,6 +188,19 @@ fn cube() -> MeshData {
     m
 }
 
+/// Unit quad in the XY plane (`[-0.5, 0.5]^2`, `z = 0`) facing `+Z`, with
+/// bottom-left `(0, 0)` to top-right `(1, 1)` UVs so `pic()` reads upright.
+pub fn quad() -> MeshData {
+    let mut m = MeshData::default();
+    let n = [0.0f32, 0.0, 1.0];
+    m.vertices.push(MeshVertex { pos: [-0.5, -0.5, 0.0], normal: n, uv: [0.0, 0.0] });
+    m.vertices.push(MeshVertex { pos: [0.5, -0.5, 0.0], normal: n, uv: [1.0, 0.0] });
+    m.vertices.push(MeshVertex { pos: [0.5, 0.5, 0.0], normal: n, uv: [1.0, 1.0] });
+    m.vertices.push(MeshVertex { pos: [-0.5, 0.5, 0.0], normal: n, uv: [0.0, 1.0] });
+    push_quad(&mut m, 0, 1, 2, 3);
+    m
+}
+
 /// Right-isosceles triangular prism centered around the origin in `[-0.5, 0.5]^3`,
 /// with square faces along `-Z` and `+Y` and its sloped hypotenuse face along `(+Y -> -Z)`.
 pub fn wedge() -> MeshData {
@@ -904,5 +917,27 @@ mod tests {
         }
         // Unit cube volume is 1.0; right-isosceles half-prism volume is 0.5.
         assert!((signed_vol - 0.5).abs() < 1e-4, "wedge volume {signed_vol}");
+    }
+
+    #[test]
+    fn quad_is_valid_unit_xy_card() {
+        let m = quad();
+        m.validate().unwrap();
+        assert_eq!(m.vertices.len(), 4);
+        assert_eq!(m.indices.len(), 6);
+        assert_eq!(m.vertices[0].uv, [0.0, 0.0]);
+        assert_eq!(m.vertices[1].uv, [1.0, 0.0]);
+        assert_eq!(m.vertices[2].uv, [1.0, 1.0]);
+        assert_eq!(m.vertices[3].uv, [0.0, 1.0]);
+        for v in &m.vertices {
+            assert_eq!(v.normal, [0.0, 0.0, 1.0]);
+            assert_eq!(v.pos[2], 0.0);
+        }
+        for &[i0, i1, i2] in m.indices.as_chunks::<3>().0 {
+            let (a, b, c) =
+                (m.vertices[i0 as usize], m.vertices[i1 as usize], m.vertices[i2 as usize]);
+            let fn_raw = cross3(sub3(b.pos, a.pos), sub3(c.pos, a.pos));
+            assert!(fn_raw[2] > 0.0, "quad triangle must face +Z: {fn_raw:?}");
+        }
     }
 }
