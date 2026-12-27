@@ -69,14 +69,19 @@ pub fn parse_holder(text: &str) -> Option<Holder> {
 #[cfg(target_os = "linux")]
 pub use file::{LockFile, holder, is_running, running_holder};
 
-/// Whether a `/proc/<pid>/status` is that of a live `layover-lock`. One that
-/// ended keeps its name until its parent collects it, and holds nothing.
+/// Whether a `/proc/<pid>/status` is that of a live `layover-lock` running as
+/// `uid`. One that ended keeps its name until its parent collects it, and
+/// holds nothing.
 #[cfg(target_os = "linux")]
-fn is_live_locker(status: &str) -> bool {
+fn is_live_locker(status: &str, uid: u32) -> bool {
     let field = |name: &str| {
         status.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':')).map(str::trim)
     };
-    field("Name") == Some(PROGRAM) && field("State").is_some_and(|s| !s.starts_with(['Z', 'X']))
+    // Real, effective, saved and filesystem.
+    let effective = field("Uid").and_then(|u| u.split_whitespace().nth(1)?.parse().ok());
+    field("Name") == Some(PROGRAM)
+        && field("State").is_some_and(|s| !s.starts_with(['Z', 'X']))
+        && effective == Some(uid)
 }
 
 #[cfg(target_os = "linux")]
@@ -87,20 +92,24 @@ mod file {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     use std::path::Path;
 
+    /// The user this runs as.
+    fn our_uid() -> u32 {
+        // SAFETY: geteuid only reads and can't fail.
+        unsafe { libc::geteuid() }
+    }
+
     /// Whether `m` belongs to the user this runs as.
     fn is_ours(m: &Metadata) -> bool {
-        // SAFETY: geteuid only reads and can't fail.
-        m.uid() == unsafe { libc::geteuid() }
+        m.uid() == our_uid()
     }
 
     /// Whether `pid` is a running `layover-lock` of this user's, not another
     /// program that got its number since.
     pub fn is_running(pid: u32) -> bool {
-        // The folder's own owner: the files in it are root's, since the
-        // locker is not dumpable.
-        let proc = format!("/proc/{pid}");
-        std::fs::metadata(&proc).is_ok_and(|m| is_ours(&m))
-            && std::fs::read_to_string(format!("{proc}/status")).is_ok_and(|s| is_live_locker(&s))
+        // All from one read, so the answers are about one process. The file's
+        // owner says nothing: it is root, since the locker is not dumpable.
+        std::fs::read_to_string(format!("/proc/{pid}/status"))
+            .is_ok_and(|s| is_live_locker(&s, our_uid()))
     }
 
     /// The [`holder`] of the file at `path`, if it is a running
@@ -344,15 +353,24 @@ mod tests {
     #[test]
     fn a_locker_that_ended_is_not_running() {
         let status = |name: &str, state: &str| {
-            format!("Name:\t{name}\nUmask:\t0022\nState:\t{state}\nTgid:\t12\n")
+            format!(
+                "Name:\t{name}\nUmask:\t0022\nState:\t{state}\nTgid:\t12\n\
+                 Uid:\t1000\t1001\t1002\t1003\nGid:\t100\t100\t100\t100\n"
+            )
         };
-        assert!(is_live_locker(&status("layover-lock", "S (sleeping)")));
-        assert!(is_live_locker(&status("layover-lock", "R (running)")));
-        assert!(!is_live_locker(&status("layover-lock", "Z (zombie)")));
-        assert!(!is_live_locker(&status("layover-lock", "X (dead)")));
-        assert!(!is_live_locker(&status("layover-lock2", "S (sleeping)")));
-        assert!(!is_live_locker(&status("layover", "S (sleeping)")));
-        assert!(!is_live_locker(""));
+        let live = |name: &str, state: &str| is_live_locker(&status(name, state), 1001);
+        assert!(live("layover-lock", "S (sleeping)"));
+        assert!(live("layover-lock", "R (running)"));
+        assert!(!live("layover-lock", "Z (zombie)"));
+        assert!(!live("layover-lock", "X (dead)"));
+        assert!(!live("layover-lock2", "S (sleeping)"));
+        assert!(!live("layover", "S (sleeping)"));
+        assert!(!is_live_locker("", 1001));
+        for other in [0, 1000, 1002, 1003] {
+            let status = status("layover-lock", "S (sleeping)");
+            assert!(!is_live_locker(&status, other), "{other} is not its effective user");
+        }
+        assert!(!is_live_locker("Name:\tlayover-lock\nState:\tS (sleeping)\n", 0), "no user");
     }
 
     #[cfg(target_os = "linux")]
