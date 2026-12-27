@@ -4,7 +4,7 @@
 //! Wayland callbacks only note what happened. [`App::act`] does the work
 //! between them, where the event loop's own locks are free.
 
-use crate::draw::{self, Detail, View};
+use crate::draw::{self, BufferSize, Detail, View};
 use crate::notify::Notifier;
 use crate::pam::{self, Login, PamEvent, Verdict};
 use crate::prompt::{self, Key, Prompt};
@@ -148,6 +148,8 @@ struct Out {
     surface: SessionLockSurface,
     /// Logical pixels, once the compositor said.
     size: Option<(u32, u32)>,
+    /// The scale the compositor asked for on this surface, once it did.
+    scale: Option<u32>,
     dirty: bool,
     /// When the frame the compositor hasn't answered yet was sent.
     waiting: Option<Instant>,
@@ -454,7 +456,14 @@ impl App {
         }
         let surface = self.compositor.create_surface(&self.qh);
         let surface = lock.create_lock_surface(surface, &output, &self.qh);
-        self.outs.push(Out { output, surface, size: None, dirty: false, waiting: None });
+        self.outs.push(Out {
+            output,
+            surface,
+            size: None,
+            scale: None,
+            dirty: false,
+            waiting: None,
+        });
     }
 
     fn press(&mut self, key: Key, text: &str) {
@@ -501,16 +510,23 @@ impl App {
         let Some(out) = self.outs.get_mut(i) else { return Ok(()) };
         let Some((w, h)) = out.size.filter(|(w, h)| *w > 0 && *h > 0) else { return Ok(()) };
         let surface = out.surface.wl_surface();
-        let scale = match self.outputs.info(&out.output) {
-            Some(info) if surface.version() >= 3 => info.scale_factor.clamp(1, 8) as u32,
-            _ => 1,
+        let outputs = &self.outputs;
+        let scale = if surface.version() >= 3 {
+            out.scale
+                .or_else(|| outputs.info(&out.output).map(|i| i.scale_factor.clamp(1, 8) as u32))
+                .unwrap_or(1)
+        } else {
+            1
         };
-        let side = |s: u32| s.checked_mul(scale).and_then(|s| i32::try_from(s).ok());
-        let (pw, ph) = side(w).zip(side(h)).context("the output is too large")?;
-        let stride = pw.checked_mul(4).context("the output is too wide")?;
+        let size = BufferSize::of((w, h), scale).context("the output is too large")?;
+        if !draw::pool_takes(self.pool.len(), size.bytes) {
+            // Buffers on screen outlive the pool they came from.
+            self.pool = SlotPool::new(size.bytes.next_multiple_of(64), &self.shm)
+                .context("shared memory")?;
+        }
         let (buffer, canvas) = self
             .pool
-            .create_buffer(pw, ph, stride, wl_shm::Format::Xrgb8888)
+            .create_buffer(size.width, size.height, size.stride, wl_shm::Format::Xrgb8888)
             .context("a buffer")?;
         // Whatever goes wrong with the picture, the output gets a frame.
         while let Err(e) = catch_unwind(AssertUnwindSafe(|| {
@@ -528,7 +544,7 @@ impl App {
             surface.set_buffer_scale(scale as i32);
         }
         if surface.version() >= 4 {
-            surface.damage_buffer(0, 0, pw, ph);
+            surface.damage_buffer(0, 0, size.width, size.height);
         } else {
             surface.damage(0, 0, i32::MAX, i32::MAX);
         }
@@ -605,9 +621,10 @@ impl CompositorHandler for App {
         _: &Connection,
         _: &QueueHandle<Self>,
         surface: &wl_surface::WlSurface,
-        _: i32,
+        new_factor: i32,
     ) {
         if let Some(o) = self.outs.iter_mut().find(|o| o.surface.wl_surface() == surface) {
+            o.scale = Some(new_factor.clamp(1, 8) as u32);
             o.dirty = true;
         }
     }

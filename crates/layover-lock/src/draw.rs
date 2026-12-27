@@ -61,6 +61,39 @@ pub struct View {
     pub note: String,
 }
 
+/// The most one output's buffer may take: a 16K output at scale 1 fits.
+const MAX_BYTES: usize = 512 << 20;
+
+/// An output's buffer, in pixels and bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BufferSize {
+    pub width: i32,
+    pub height: i32,
+    pub stride: i32,
+    pub bytes: usize,
+}
+
+impl BufferSize {
+    /// For a `w` by `h` (logical) output at `scale`; None when it is more
+    /// than any real output takes.
+    pub fn of((w, h): (u32, u32), scale: u32) -> Option<BufferSize> {
+        let side = |s: u32| i32::try_from(s.checked_mul(scale)?).ok();
+        let (width, height) = (side(w)?, side(h)?);
+        let stride = width.checked_mul(4)?;
+        let bytes = usize::try_from(stride).ok()?.checked_mul(usize::try_from(height).ok()?)?;
+        (bytes <= MAX_BYTES).then_some(BufferSize { width, height, stride, bytes })
+    }
+}
+
+/// Whether a shared memory pool of `pool` bytes can take `more`. It grows to
+/// at least twice its size, and the protocol counts its bytes in an i32: past
+/// that, the compositor ends the connection and the lock with it.
+pub fn pool_takes(pool: usize, more: usize) -> bool {
+    // The pool rounds each buffer up to 64 bytes.
+    let need = more.checked_next_multiple_of(64).and_then(|more| more.checked_add(pool));
+    need.zip(pool.checked_mul(2)).is_some_and(|(need, twice)| need.max(twice) <= i32::MAX as usize)
+}
+
 /// Whether pango has any font to draw with. Without one it can't be trusted
 /// to draw text at all.
 pub fn has_fonts() -> bool {
@@ -95,17 +128,23 @@ pub fn draw(
     if detail == Detail::Black {
         return Ok(());
     }
-    let (pw, ph) = (i32::try_from(w * scale)?, i32::try_from(h * scale)?);
-    let stride = Format::Rgb24.stride_for_width(w * scale).map_err(|e| anyhow::anyhow!("{e}"))?;
-    ensure!(
-        stride == pw * 4 && canvas.len() >= stride as usize * ph as usize,
-        "the buffer is too small"
-    );
-    // SAFETY: the canvas is at least stride * ph bytes, shared memory cairo
+    let size = BufferSize::of((w, h), scale).context("the output is too large")?;
+    let BufferSize { width, height, stride, bytes } = size;
+    let wants = Format::Rgb24
+        .stride_for_width(u32::try_from(width)?)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    ensure!(stride == wants && canvas.len() >= bytes, "the buffer is too small");
+    // SAFETY: the canvas is at least stride * height bytes, shared memory cairo
     // only touches through this surface, which is finished before the borrow
     // of `canvas` ends.
     let surface = unsafe {
-        ImageSurface::create_for_data_unsafe(canvas.as_mut_ptr(), Format::Rgb24, pw, ph, stride)
+        ImageSurface::create_for_data_unsafe(
+            canvas.as_mut_ptr(),
+            Format::Rgb24,
+            width,
+            height,
+            stride,
+        )
     }
     .context("a cairo surface")?;
     let drawn = Context::new(&surface).map_err(Into::into).and_then(|cr| {
@@ -315,5 +354,38 @@ mod tests {
         picture((1, 1), 1, &view(), Detail::Shapes);
         let small = draw(&mut [0; 16], (100, 100), 1, &view(), Detail::Shapes);
         assert!(small.is_err(), "a buffer too small is refused, not overrun");
+    }
+
+    #[test]
+    fn an_impossible_size_is_refused_not_wrapped() {
+        let size = BufferSize::of((3840, 2160), 2).unwrap();
+        assert_eq!((size.width, size.height, size.stride), (7680, 4320, 30720));
+        assert_eq!(size.bytes, 7680 * 4320 * 4);
+        assert!(BufferSize::of((15360, 8640), 1).is_some(), "16K");
+        for (size, scale) in [
+            ((u32::MAX, 1), 1),
+            ((1, u32::MAX), 1),
+            ((u32::MAX, u32::MAX), 8),
+            // These wrap to something small.
+            ((1 << 31, 1), 2),
+            ((1 << 30, 1), 1),
+            ((1 << 16, 1 << 16), 1),
+            // Within an i32, but not once the pool doubles.
+            ((16384, 16384), 1),
+            ((20000, 20000), 1),
+        ] {
+            assert_eq!(BufferSize::of(size, scale), None, "{size:?} at {scale}");
+            assert!(draw(&mut [0; 16], size, scale, &view(), Detail::Shapes).is_err());
+        }
+    }
+
+    #[test]
+    fn the_pool_never_grows_past_what_the_protocol_counts() {
+        assert!(pool_takes(4096, MAX_BYTES));
+        assert!(pool_takes(MAX_BYTES, MAX_BYTES));
+        assert!(!pool_takes(1 << 30, 64), "doubling it is too much");
+        assert!(!pool_takes((1 << 30) - 64, (1 << 30) + 64));
+        assert!(!pool_takes(0, usize::MAX));
+        assert!(!pool_takes(usize::MAX, 0));
     }
 }
