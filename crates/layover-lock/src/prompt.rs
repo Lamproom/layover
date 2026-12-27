@@ -7,6 +7,9 @@ use zeroize::{Zeroize, Zeroizing};
 /// PAM takes 512 bytes with the closing NUL (`PAM_MAX_RESP_SIZE`).
 const MAX: usize = 511;
 
+/// The most lines the note keeps of a check that goes on.
+const NOTE_LINES: usize = 4;
+
 /// The typed password as UTF-8. It never grows past its first allocation,
 /// so no copy is left behind, and every byte is zeroed as it goes.
 pub struct Password(Zeroizing<Vec<u8>>);
@@ -112,7 +115,8 @@ pub struct Prompt {
     pub password: Password,
     pub status: Status,
     pub caps: bool,
-    /// What PAM said about the last try: a lockout and how long it lasts.
+    /// What PAM says about the try it is checking (to touch a key), then
+    /// what it said about the last one: a lockout and how long it lasts.
     pub note: String,
 }
 
@@ -145,6 +149,17 @@ impl Prompt {
             self.status = Status::Idle;
         }
         None
+    }
+
+    /// A PAM module said something while it checks. The newest is the last
+    /// line; one said again moves there.
+    pub fn heard(&mut self, text: &str) {
+        if self.status != Status::Checking {
+            return;
+        }
+        let old = self.note.lines().filter(|l| !text.lines().any(|t| t == *l));
+        let lines: Vec<&str> = old.chain(text.lines()).collect();
+        self.note = lines[lines.len().saturating_sub(NOTE_LINES)..].join("\n");
     }
 
     pub fn failed(&mut self, note: String) {
@@ -250,6 +265,24 @@ mod tests {
         p.failed("locked for 10 minutes".into());
         assert_eq!(p.password.chars(), 3, "what was typed meanwhile stays");
         assert!(p.press(Key::Submit, "").is_some());
+    }
+
+    #[test]
+    fn what_pam_says_shows_only_while_it_checks() {
+        let mut p = typed("one");
+        p.heard("too early");
+        assert_eq!(p.note, "");
+        p.press(Key::Submit, "");
+        p.heard("Touch the key");
+        p.heard("Too short");
+        p.heard("Touch the key");
+        assert_eq!(p.note, "Too short\nTouch the key");
+        assert_eq!(p.status, Status::Checking);
+        p.heard("1\n2\n3\n4\n5");
+        assert_eq!(p.note, "2\n3\n4\n5");
+        p.failed("Wrong password".into());
+        p.heard("too late");
+        assert_eq!(p.note, "Wrong password");
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! seconds, and a module may wait for a touch of a key), so it runs on a
 //! thread of its own.
 
+use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::Path;
 use std::ptr;
@@ -15,6 +16,7 @@ const PAM_AUTH_ERR: c_int = 7;
 const PAM_CONV_ERR: c_int = 19;
 
 const PAM_PROMPT_ECHO_OFF: c_int = 1;
+#[cfg(test)]
 const PAM_PROMPT_ECHO_ON: c_int = 2;
 const PAM_ERROR_MSG: c_int = 3;
 const PAM_TEXT_INFO: c_int = 4;
@@ -74,6 +76,14 @@ pub enum Verdict {
     Wrong(String),
 }
 
+/// What a password check says to the event loop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PamEvent {
+    /// What a module says while it works: that it waits for a key's touch.
+    Message(String),
+    Done(Verdict),
+}
+
 /// Who types and which PAM service judges it, looked up before the session
 /// locks: a lock nobody could open must not start.
 #[derive(Clone, Debug)]
@@ -127,6 +137,8 @@ fn user_name() -> Option<CString> {
 /// are kept.
 struct Talk {
     password: Zeroizing<Vec<u8>>,
+    /// Hears every message as it comes. Unbounded, so a send never waits.
+    events: Sender<PamEvent>,
     errors: Vec<String>,
     infos: Vec<String>,
 }
@@ -135,7 +147,12 @@ impl Talk {
     fn heard(&mut self, style: c_int, text: String) {
         let list = if style == PAM_ERROR_MSG { &mut self.errors } else { &mut self.infos };
         let text = text.trim();
-        if !text.is_empty() && !list.iter().any(|t| t == text) {
+        if text.is_empty() {
+            return;
+        }
+        // With nobody left to hear it, the check still goes on.
+        let _ = self.events.send(PamEvent::Message(text.to_string()));
+        if !list.iter().any(|t| t == text) {
             list.push(text.to_string());
         }
     }
@@ -211,8 +228,10 @@ impl Drop for Responses {
     }
 }
 
-/// The conversation function: answers every prompt with the password and
-/// keeps every message. Linux-PAM passes an array of message pointers.
+/// The conversation function: answers hidden prompts with the password, and
+/// keeps and passes on every message. A prompt whose answer would show (a
+/// user name, a challenge) doesn't ask for the password and never gets it:
+/// that ends the conversation. Linux-PAM passes an array of message pointers.
 unsafe extern "C" fn converse(
     count: c_int,
     messages: *mut *const PamMessage,
@@ -238,7 +257,7 @@ unsafe extern "C" fn converse(
             // SAFETY: each is null or a message of PAM's.
             let Some(m) = (unsafe { m.as_ref() }) else { return PAM_CONV_ERR };
             match m.style {
-                PAM_PROMPT_ECHO_OFF | PAM_PROMPT_ECHO_ON => {
+                PAM_PROMPT_ECHO_OFF => {
                     if !out.answer(i, &talk.password) {
                         return PAM_BUF_ERR;
                     }
@@ -250,6 +269,7 @@ unsafe extern "C" fn converse(
                         talk.heard(m.style, text.to_string_lossy().into_owned());
                     }
                 }
+                // PAM_PROMPT_ECHO_ON among them.
                 _ => return PAM_CONV_ERR,
             }
         }
@@ -292,12 +312,15 @@ impl Drop for Session {
 /// [`Verdict::Right`]. The account stage is left out, as other lockers do:
 /// `/etc/pam.d/layover` has only `auth` lines, so `pam_acct_mgmt` would ask
 /// the system's `other` service, which denies.
-pub fn check(login: &Login, password: Zeroizing<Vec<u8>>) -> Verdict {
+///
+/// What the modules say meanwhile goes to `events`; the verdict is only
+/// returned.
+pub fn check(login: &Login, password: Zeroizing<Vec<u8>>, events: Sender<PamEvent>) -> Verdict {
     if password.is_empty() {
         return Verdict::Wrong(String::new());
     }
     // Only reached through this pointer until the transaction has ended.
-    let talk = Box::into_raw(Box::new(Talk { password, errors: vec![], infos: vec![] }));
+    let talk = Box::into_raw(Box::new(Talk { password, events, errors: vec![], infos: vec![] }));
     let conv = PamConv { conv: converse, data: talk.cast() };
     let mut handle = ptr::null_mut();
     // SAFETY: the strings and `conv` outlive the call (PAM copies them), and
@@ -335,10 +358,13 @@ mod tests {
     // These drive the conversation the way PAM would. None of them starts a
     // real transaction: a failed one counts against the account.
     use super::*;
+    use smithay_client_toolkit::reexports::calloop::channel::channel;
 
+    /// Its events go nowhere: the receiver is dropped, which must not matter.
     fn talk(password: &str) -> Talk {
         Talk {
             password: Zeroizing::new(password.as_bytes().to_vec()),
+            events: channel().0,
             errors: vec![],
             infos: vec![],
         }
@@ -397,6 +423,29 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_that_shows_its_answer_never_gets_the_password() {
+        let mut t = talk("hunter2");
+        assert_eq!(run(&mut t, &[(PAM_PROMPT_ECHO_ON, c"login: ")]), Err(PAM_CONV_ERR));
+        assert_eq!(
+            run(&mut t, &[(PAM_PROMPT_ECHO_OFF, c"Password: "), (PAM_PROMPT_ECHO_ON, c"Code: ")]),
+            Err(PAM_CONV_ERR)
+        );
+    }
+
+    #[test]
+    fn messages_are_heard_while_the_check_still_runs() {
+        let (events, heard) = channel();
+        let mut t = Talk { events, ..talk("x") };
+        run(&mut t, &[(PAM_TEXT_INFO, c" Please touch the device. "), (PAM_TEXT_INFO, c"")])
+            .unwrap();
+        assert_eq!(heard.try_recv(), Ok(PamEvent::Message("Please touch the device.".into())));
+        run(&mut t, &[(PAM_ERROR_MSG, c"Timed out")]).unwrap();
+        assert_eq!(heard.try_recv(), Ok(PamEvent::Message("Timed out".into())));
+        assert!(heard.try_recv().is_err(), "a blank message says nothing");
+        assert_eq!(t.explain(PAM_AUTH_ERR, ""), "Timed out\nPlease touch the device.");
+    }
+
+    #[test]
     fn a_failure_always_says_something() {
         let mut t = talk("x");
         assert_eq!(t.explain(PAM_AUTH_ERR, "Authentication failure"), "Wrong password");
@@ -435,7 +484,8 @@ mod tests {
     #[test]
     fn an_empty_password_never_reaches_pam() {
         let login = Login { service: c"layover".into(), user: c"nobody".into() };
-        assert_eq!(check(&login, Zeroizing::new(vec![])), Verdict::Wrong(String::new()));
+        let verdict = check(&login, Zeroizing::new(vec![]), channel().0);
+        assert_eq!(verdict, Verdict::Wrong(String::new()));
     }
 
     #[test]

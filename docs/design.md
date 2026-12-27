@@ -153,10 +153,13 @@ dies the session stays locked. Rules it keeps:
 PAM runs on a thread of its own with the service `layover`
 (`packaging/pam/layover`, installed as `/etc/pam.d/layover`), or `login` when
 that file is missing. With neither, no password could ever unlock, so it
-refuses to lock and says why. Enter on an empty field asks PAM nothing. The
-password sits in one fixed buffer that is wiped after each try, and the process
-is not dumpable. The text the keyboard library hands over on the way there is
-wiped only in the copy `layover-lock` receives.
+refuses to lock and says why. Enter on an empty field asks PAM nothing. Only a
+prompt that hides its answer gets the password; one that would show it (a user
+name, a challenge) ends the check. What a module says while it works ("Please
+touch the device.") shows under the field at once. The password sits in one
+fixed buffer that is wiped after each try, and the process is not dumpable. The
+text the keyboard library hands over on the way there is wiped only in the copy
+`layover-lock` receives.
 
 It holds an flock on `$XDG_RUNTIME_DIR/layover/lock.pid` while it runs. The
 folder must be the user's own and writable by nobody else, and the file a plain

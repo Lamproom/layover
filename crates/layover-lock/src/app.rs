@@ -6,7 +6,7 @@
 
 use crate::draw::{self, Detail, View};
 use crate::notify::Notifier;
-use crate::pam::{self, Login, Verdict};
+use crate::pam::{self, Login, PamEvent, Verdict};
 use crate::prompt::{self, Key, Prompt};
 use crate::say;
 use anyhow::{Context, Result, anyhow, ensure};
@@ -175,7 +175,7 @@ struct App {
     repeat_every: Option<(Duration, Duration)>,
 
     login: Login,
-    verdicts: channel::Sender<Verdict>,
+    pam: channel::Sender<PamEvent>,
     verdict: Option<Verdict>,
     /// PAM took the password.
     let_in: bool,
@@ -215,7 +215,7 @@ pub fn run() -> Result<i32> {
     let shm = Shm::bind(&globals, &qh).context("the compositor has no wl_shm")?;
     let pool = SlotPool::new(4096, &shm).context("shared memory")?;
     let locker = SessionLockState::new(&globals, &qh);
-    let (verdicts, verdict_rx) = channel::channel();
+    let (pam, pam_rx) = channel::channel();
     let mut app = App {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
@@ -235,7 +235,7 @@ pub fn run() -> Result<i32> {
         repeat: None,
         repeat_every: Some((Duration::from_millis(500), Duration::from_millis(40))),
         login,
-        verdicts,
+        pam,
         verdict: None,
         let_in: false,
         file,
@@ -256,10 +256,11 @@ pub fn run() -> Result<i32> {
         .map_err(|e| anyhow!("watching the Wayland socket: {e}"))?;
     events
         .handle()
-        .insert_source(verdict_rx, |ev, _, app: &mut App| {
-            if let ChannelEvent::Msg(v) = ev {
-                app.verdict = Some(v);
-            }
+        .insert_source(pam_rx, |ev, _, app: &mut App| match ev {
+            // `act` sees the new note and draws it.
+            ChannelEvent::Msg(PamEvent::Message(text)) => app.prompt.heard(&text),
+            ChannelEvent::Msg(PamEvent::Done(v)) => app.verdict = Some(v),
+            ChannelEvent::Closed => {}
         })
         .map_err(|e| anyhow!("watching the password check: {e}"))?;
 
@@ -458,11 +459,12 @@ impl App {
 
     fn press(&mut self, key: Key, text: &str) {
         let Some(password) = self.prompt.press(key, text) else { return };
-        let (login, verdicts) = (self.login.clone(), self.verdicts.clone());
+        let (login, events) = (self.login.clone(), self.pam.clone());
         let checking = std::thread::Builder::new().name("pam".into()).spawn(move || {
-            let verdict = catch_unwind(AssertUnwindSafe(|| pam::check(&login, password)))
+            let live = events.clone();
+            let verdict = catch_unwind(AssertUnwindSafe(|| pam::check(&login, password, live)))
                 .unwrap_or_else(|_| Verdict::Wrong("The password check failed".into()));
-            let _ = verdicts.send(verdict);
+            let _ = events.send(PamEvent::Done(verdict));
         });
         if let Err(e) = checking {
             self.prompt.failed(format!("The password can't be checked: {e}"));

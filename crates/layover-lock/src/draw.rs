@@ -186,7 +186,8 @@ fn pill(cr: &Context, view: &View, text: bool) -> Result<()> {
         below += bh + 12.0;
     }
     if text && !view.note.is_empty() {
-        color(cr, RED, 0.9);
+        // While it checks, the note is what to do, not what went wrong.
+        color(cr, if checking { FROST } else { RED }, 0.9);
         line(cr, &view.note, 16.0, below, 4)?;
     }
     Ok(())
