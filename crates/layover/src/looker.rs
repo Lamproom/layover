@@ -105,7 +105,7 @@ pub fn session_locked(lock_command: &[String], lock_pid: &AtomicU32) -> bool {
 
 /// Whether the compositor says the session is locked, when it can.
 pub fn compositor_locked() -> Option<bool> {
-    holds::session_locked(&bar_anchor::hypr::query("j/locked").ok()?)
+    bar_anchor::wm::session_locked().ok()
 }
 
 /// Whether the lock program is running, by process name.

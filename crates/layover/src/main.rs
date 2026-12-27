@@ -594,7 +594,7 @@ const THUMB_WIDTH: u32 = 384;
 /// drawer adds `--first=<id>,<id>` (what it needs soonest) and `--gentle` (a
 /// pause after each hack, so the GPU has room for everything else).
 fn thumbs_cmd(rest: &[String]) -> Result<i32> {
-    use layover_core::thumbs::{Shot, ThumbIndex, canvas_from_hyprland, size_for};
+    use layover_core::thumbs::{Shot, ThumbIndex, size_for};
     use layover_hacks::thumbs;
     let cfg = load_config()?;
     let force = rest.iter().any(|a| a == "--force");
@@ -608,9 +608,9 @@ fn thumbs_cmd(rest: &[String]) -> Result<i32> {
         .collect();
     // Stable: the rest keep their order.
     hacks.sort_by_key(|h| first.iter().position(|id| *id == h.id).unwrap_or(first.len()));
-    let canvas = bar_anchor::hypr::query("j/monitors")
+    let canvas = bar_anchor::wm::monitors()
         .ok()
-        .and_then(|j| canvas_from_hyprland(&j))
+        .and_then(|m| canvas_from_monitors(&m))
         .unwrap_or([2560.0, 1440.0]);
     let size = size_for(canvas, THUMB_WIDTH);
     let dir = paths::thumbs_dir();
@@ -659,7 +659,7 @@ fn wear_cmd(rest: &[String]) -> Result<i32> {
     let hacks = layover_hacks::rotation(&args.ids).map_err(|e| anyhow!(e))?;
     let desk = args
         .desk
-        .or_else(|| bar_anchor::hypr::query("j/monitors").ok().and_then(|j| desk_from_hyprland(&j)))
+        .or_else(|| bar_anchor::wm::monitors().ok().and_then(|m| desk_from_monitors(&m)))
         .unwrap_or_else(wear::Desk::g9);
     std::fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
     let gpu = layover_hacks::gpu::Gpu::headless()?;
@@ -758,19 +758,34 @@ impl WearArgs {
     }
 }
 
-/// The desk as Hyprland's `j/monitors` describes it: every monitor where it
-/// sits on the canvas, in logical pixels.
-fn desk_from_hyprland(json: &str) -> Option<wear::Desk> {
-    let canvas = layover_core::thumbs::canvas_from_hyprland(json)?;
-    let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    // One monitor's canvas is the monitor itself, turned and scaled; asking
-    // for each alone keeps one reading of Hyprland's monitors.
-    let mut rects = Vec::new();
-    for m in v.as_array()? {
-        let [w, h] = layover_core::thumbs::canvas_from_hyprland(&format!("[{m}]"))?;
-        let at = |k: &str| m.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
-        rects.push([at("x"), at("y"), w, h]);
+/// The desktop's canvas from compositor monitors: the bounding box of
+/// every monitor in logical pixels. None when empty.
+fn canvas_from_monitors(monitors: &[bar_anchor::wm::Monitor]) -> Option<[f32; 2]> {
+    let mut bounds: Option<[f32; 4]> = None;
+    for m in monitors {
+        if m.width <= 0.0 || m.height <= 0.0 {
+            continue;
+        }
+        let r = [m.x as f32, m.y as f32, (m.x + m.width) as f32, (m.y + m.height) as f32];
+        bounds = Some(match bounds {
+            None => r,
+            Some(b) => [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])],
+        });
     }
+    let b = bounds?;
+    let (w, h) = (b[2] - b[0], b[3] - b[1]);
+    (w > 0.0 && h > 0.0).then_some([w, h])
+}
+
+/// The desk as compositor monitors describe it: every monitor where it
+/// sits on the canvas, in logical pixels.
+fn desk_from_monitors(monitors: &[bar_anchor::wm::Monitor]) -> Option<wear::Desk> {
+    let canvas = canvas_from_monitors(monitors)?;
+    let mut rects: Vec<[f32; 4]> = monitors
+        .iter()
+        .filter(|m| m.width > 0.0 && m.height > 0.0)
+        .map(|m| [m.x as f32, m.y as f32, m.width as f32, m.height as f32])
+        .collect();
     let left = rects.iter().map(|r| r[0]).fold(f32::INFINITY, f32::min);
     let top = rects.iter().map(|r| r[1]).fold(f32::INFINITY, f32::min);
     for r in &mut rects {
@@ -825,11 +840,24 @@ mod tests {
 
     #[test]
     fn the_desk_is_every_monitor_where_it_sits() {
-        let json = r#"[{"x":0,"y":0,"width":2560,"height":1440,"scale":1.0,"transform":0},
-                       {"x":-1080,"y":0,"width":3840,"height":2160,"scale":2.0,"transform":1}]"#;
-        let d = desk_from_hyprland(json).unwrap();
+        let mon = |name: &str, x, y, width, height| bar_anchor::wm::Monitor {
+            id: None,
+            name: name.into(),
+            x,
+            y,
+            width,
+            height,
+            scale: 1.0,
+            reserved: [0.0; 4],
+            focused: false,
+            active_workspace: None,
+            special_workspace: None,
+        };
+        let monitors =
+            [mon("DP-1", 0.0, 0.0, 2560.0, 1440.0), mon("DP-2", -1080.0, 0.0, 1080.0, 1920.0)];
+        let d = desk_from_monitors(&monitors).unwrap();
         assert_eq!(d.canvas, [3640.0, 1920.0]);
         assert_eq!(d.outputs, [[1080.0, 0.0, 2560.0, 1440.0], [0.0, 0.0, 1080.0, 1920.0]]);
-        assert_eq!(desk_from_hyprland("[]"), None);
+        assert_eq!(desk_from_monitors(&[]), None);
     }
 }

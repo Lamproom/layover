@@ -259,7 +259,7 @@ impl NightLight {
 /// light steps aside while you pick a color. Quiet when not under
 /// Hyprland.
 pub fn watch_picker(tx: Sender<Msg>) {
-    let Some(path) = bar_anchor::hypr::socket().map(|p| p.with_file_name(".socket2.sock")) else {
+    let Some(path) = bar_anchor::hypr::event_socket() else {
         return;
     };
     let _ = std::thread::Builder::new().name("picker".into()).spawn(move || {
