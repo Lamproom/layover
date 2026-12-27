@@ -359,6 +359,8 @@ mod tests {
         assert_eq!(at(2, None, None), Verdict::Up);
     }
 
+    /// Scripts write to the pipe by its path: dash takes `>&` with one digit
+    /// only, and the descriptor may well have two.
     fn sh(script: &str) -> (Child, Readiness) {
         let (child, ready) = spawn("sh", &["-c".into(), script.into()], true).unwrap();
         (child, ready.unwrap())
@@ -366,7 +368,8 @@ mod tests {
 
     #[test]
     fn the_locker_says_when_it_locked() {
-        let (mut c, mut r) = sh("printf 'locked\\n' >&$LAYOVER_LOCK_STATUS_FD; exec sleep 30");
+        let (mut c, mut r) =
+            sh("printf 'locked\\n' >/proc/self/fd/$LAYOVER_LOCK_STATUS_FD; exec sleep 30");
         assert_eq!(r.wait(Some(READY_WITHIN)), Ready::Locked);
         let _ = c.kill();
         let _ = c.wait();
@@ -378,7 +381,7 @@ mod tests {
         let (mut c, mut r) = sh("exit 3");
         assert_eq!(r.wait(None), Ready::Gone, "our copy of the write end is closed");
         assert!(!c.wait().unwrap().success());
-        let (mut c, mut r) = sh("printf lock >&$LAYOVER_LOCK_STATUS_FD");
+        let (mut c, mut r) = sh("printf lock >/proc/self/fd/$LAYOVER_LOCK_STATUS_FD");
         assert_eq!(r.wait(None), Ready::Gone, "half a word is not locked");
         let _ = c.wait();
         assert!(started.elapsed() < READY_WITHIN);
