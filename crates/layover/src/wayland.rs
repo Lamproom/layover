@@ -120,11 +120,17 @@ impl Screens {
     /// [`WAKE_MS`]. For a dark that didn't come from the idle line, whose own
     /// notifications haven't fired.
     pub fn listen_for_wake(&mut self) {
-        if let Some(old) = self.wake.take().filter(Proxy::is_alive) {
-            old.destroy();
-        }
+        self.cancel_wake();
         self.wake = Some(wake(&self.notifier, &self.seat, &self.qh));
         let _ = self.conn.flush();
+    }
+
+    /// Stop listening for the input [`Self::listen_for_wake`] asked for.
+    pub fn cancel_wake(&mut self) {
+        if let Some(old) = self.wake.take().filter(Proxy::is_alive) {
+            old.destroy();
+            let _ = self.conn.flush();
+        }
     }
 
     /// Turn every output off or on. False when the compositor has no output

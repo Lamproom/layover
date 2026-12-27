@@ -511,6 +511,9 @@ impl Daemon {
                     log("input came back before the dark you asked for");
                 }
                 self.step(Event::Resumed);
+                // Another notification may have heard this input first; left
+                // alone, the wake would report a later one as a return.
+                self.screens.cancel_wake();
                 // Whoever came back may have unlocked the session since.
                 if self.model.locked() {
                     self.look(Look::Lock);
@@ -601,6 +604,12 @@ impl Daemon {
                     Request::Dark { delay_ms } => {
                         log(&format!("asked: Dark in {delay_ms}ms"));
                         let delay = Duration::from_millis(*delay_ms).min(MAX_DELAY);
+                        // The wait this replaces may listen already, and
+                        // would hear this shortcut's keys being let go. In
+                        // the dark it is what turns the screens back on.
+                        if self.model.phase() != Phase::Dark {
+                            self.screens.cancel_wake();
+                        }
                         self.dark_wait = Some(dark::Wait::new(Instant::now(), delay));
                         Some(Ok(()))
                     }
