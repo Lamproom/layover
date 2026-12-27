@@ -109,19 +109,27 @@ mod file {
         holder(path).filter(|h| is_running(h.pid))
     }
 
-    /// Who the file at `path` says holds it, if something does.
+    /// The most of the lock file that is read: more than a pid and `locked`
+    /// ever take.
+    const TEXT_MAX: u64 = 64;
+
+    /// Who the file at `path` says holds it, if something does. A file or a
+    /// folder [`LockFile::take`] would refuse says nothing.
     ///
     /// The probe takes a shared lock for an instant, so two probes never
     /// take each other for a locker; the locker itself tries again when one
     /// is in its way.
     pub fn holder(path: &Path) -> Option<Holder> {
+        if let Some(dir) = path.parent() {
+            check_dir(dir).ok()?;
+        }
         // Never waits: a FIFO there would, for someone to write.
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)
             .ok()?;
-        if !file.metadata().is_ok_and(|m| m.is_file()) {
+        if !file.metadata().is_ok_and(|m| m.is_file() && is_ours(&m)) {
             return None;
         }
         match file.try_lock_shared() {
@@ -129,7 +137,7 @@ mod file {
             _ => return None,
         }
         let mut text = String::new();
-        file.read_to_string(&mut text).ok()?;
+        file.take(TEXT_MAX).read_to_string(&mut text).ok()?;
         parse_holder(&text)
     }
 
@@ -308,8 +316,27 @@ mod tests {
         chmod(0o770);
         assert!(LockFile::take(&path).is_err());
         assert!(!path.exists());
+        assert_eq!(holder(&real), None, "others could have put it there");
         chmod(0o755);
+        assert!(holder(&real).is_some());
         assert!(LockFile::take(&path).unwrap().is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_the_start_of_an_oversized_file_is_read() {
+        let dir = scratch("oversized");
+        let path = dir.join("lock.pid");
+        let _held = LockFile::take(&path).unwrap().unwrap();
+        // Not UTF-8 past the bound: reading that far would fail.
+        let mut text = b"12\nlocked\n".to_vec();
+        text.resize(64, b' ');
+        text.resize(4096, 0xff);
+        std::fs::write(&path, &text).unwrap();
+        assert_eq!(holder(&path), Some(Holder { pid: 12, locked: true }));
+        std::fs::write(&path, [b'1'; 4096]).unwrap();
+        assert_eq!(holder(&path), None, "no pid is that long");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

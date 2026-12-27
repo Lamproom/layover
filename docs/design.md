@@ -166,10 +166,11 @@ folder must be the user's own and writable by nobody else, and the file a plain
 one, not a link: otherwise it says so and locks without the file. The file
 holds its pid, and a second line, `locked`, once the compositor has confirmed
 the lock. Both must be true to count as locked: a locker that is starting or
-stuck holds the file without having locked anything. Readers take a shared
-lock, so two of them never mistake each other for a locker, and count the
-holder only while its pid is a live `layover-lock` of the same user. A second
-`layover-lock` finds the first one locked and exits 0.
+stuck holds the file without having locked anything. Readers ask the same of
+the folder and the file, and read no more than its first 64 bytes. They take a
+shared lock, so two of them never mistake each other for a locker, and count
+the holder only while its pid is a live `layover-lock` of the same user. A
+second `layover-lock` finds the first one locked and exits 0.
 
 The daemon passes it the write end of a pipe (`LAYOVER_LOCK_STATUS_FD`) and it
 writes one line there when the lock is up. It also tells the daemon over the
