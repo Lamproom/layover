@@ -111,14 +111,19 @@ pub struct Screens {
     black: bool,
     notifier: ext_idle_notifier_v1::ExtIdleNotifierV1,
     seat: wl_seat::WlSeat,
+    /// The last [`Wake`], which ends itself with the input it hears.
+    wake: Option<ext_idle_notification_v1::ExtIdleNotificationV1>,
 }
 
 impl Screens {
-    /// Hear the next input as [`Msg::Resumed`], however short the idle before
-    /// it. For a dark that didn't come from the idle line, whose own
+    /// Hear the next input as [`Msg::Resumed`], once there was none for
+    /// [`WAKE_MS`]. For a dark that didn't come from the idle line, whose own
     /// notifications haven't fired.
-    pub fn listen_for_wake(&self) {
-        wake(&self.notifier, &self.seat, &self.qh);
+    pub fn listen_for_wake(&mut self) {
+        if let Some(old) = self.wake.take().filter(Proxy::is_alive) {
+            old.destroy();
+        }
+        self.wake = Some(wake(&self.notifier, &self.seat, &self.qh));
         let _ = self.conn.flush();
     }
 
@@ -254,11 +259,11 @@ fn wake(
     notifier: &ext_idle_notifier_v1::ExtIdleNotifierV1,
     seat: &wl_seat::WlSeat,
     qh: &QueueHandle<WlState>,
-) {
+) -> ext_idle_notification_v1::ExtIdleNotificationV1 {
     if notifier.version() >= 2 {
-        notifier.get_input_idle_notification(WAKE_MS, seat, qh, Wake);
+        notifier.get_input_idle_notification(WAKE_MS, seat, qh, Wake)
     } else {
-        notifier.get_idle_notification(WAKE_MS, seat, qh, Wake);
+        notifier.get_idle_notification(WAKE_MS, seat, qh, Wake)
     }
 }
 
@@ -381,9 +386,7 @@ pub fn start(cfg: &Config, tx: Sender<Msg>) -> Result<(Screens, Offer)> {
     } else {
         notifier.get_idle_notification(probe, &seat, &qh, Probe);
     }
-    if all_off {
-        wake(&notifier, &seat, &qh);
-    }
+    let wake = all_off.then(|| wake(&notifier, &seat, &qh));
     conn.flush().context("talking to the compositor")?;
 
     std::thread::Builder::new()
@@ -413,6 +416,7 @@ pub fn start(cfg: &Config, tx: Sender<Msg>) -> Result<(Screens, Offer)> {
         black: false,
         notifier,
         seat,
+        wake,
     };
     Ok((screens, offer))
 }

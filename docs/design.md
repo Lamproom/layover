@@ -58,13 +58,19 @@ Three stations and a lock, measured from the last input:
 they go dark after `line.locked_dark` (default `1m`) idle: most
 lock screens sit still, and even `layover-lock`'s moves only once a minute.
 
-`layover dark` darkens now, as `line.dark_with` says, and the next input
-brings the screens back. `--delay` (up to an hour) waits first; input before
-then cancels it, but letting go of the shortcut's own keys doesn't. It is not
-the Lock station: nothing locks until `line.lock` says so, counted from the
-last input as always. Without a daemon it turns the outputs off itself, and
-refuses when `dark_with` is `"black"`, since that black lasts only while the
-daemon runs and a standby is what `"black"` is set to avoid.
+`layover dark` darkens now, as `line.dark_with` says, and the next input brings
+the screens back. `--delay` (up to an hour) waits first. For the first 750
+milliseconds the daemon doesn't listen for input, so letting go of the
+shortcut's own keys doesn't cancel the dark; a delay no longer than that
+(`600ms`) can't be counted on to be cancelled. In a longer one it listens from
+then on, and once there has been no input for 100 milliseconds the next input
+cancels the dark. (On a desk already idle for 10 seconds the idle probe hears
+the first input whenever it comes, and that cancels it too.) It is not the Lock
+station: nothing locks until `line.lock` says so, counted from the last input
+as always. Without a daemon it waits and turns the outputs off itself, whatever
+is typed meanwhile, and refuses when `dark_with` is `"black"`, since that black
+lasts only while the daemon runs and a standby is what `"black"` is set to
+avoid.
 
 Idle comes from `ext-idle-notify-v1`. Version 2's
 `get_input_idle_notification` ignores idle inhibitors, so Layover reads them

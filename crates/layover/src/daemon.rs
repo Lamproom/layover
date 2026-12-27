@@ -3,6 +3,7 @@
 //! holds when a station is reached, and carries out the effects. Rules about
 //! what happens when belong in the model, with a test.
 
+use crate::dark;
 use crate::log::log;
 use crate::looker::{self, LockPids, Look};
 use crate::wayland::{self, Screens};
@@ -119,8 +120,8 @@ struct Daemon {
     /// A board look is on its way.
     board_look: bool,
     lock: LockPids,
-    /// When `layover dark` darkens the screens, while it waits.
-    dark_at: Option<Instant>,
+    /// `layover dark`, while it waits to darken the screens.
+    dark_wait: Option<dark::Wait>,
     /// The sleep waiting for the lock.
     sleeping: Option<Sender<()>>,
     saver_pid: Option<u32>,
@@ -327,7 +328,7 @@ pub fn run(cfg: Config, problems: Vec<String>) -> Result<()> {
         generation: 0,
         board_look: false,
         lock,
-        dark_at: None,
+        dark_wait: None,
         sleeping: None,
         saver_pid: None,
         stop_by: None,
@@ -440,19 +441,25 @@ impl Daemon {
             if self.warm.moving() {
                 wait = wait.min(Duration::from_millis(50));
             }
-            if let Some(at) = self.dark_at {
-                wait = wait.min(at.saturating_duration_since(Instant::now()));
+            if let Some(w) = &self.dark_wait {
+                wait = wait.min(w.next().saturating_duration_since(Instant::now()));
             }
             match rx.recv_timeout(wait) {
                 Ok(msg) => self.handle(msg)?,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => bail!("every sender is gone"),
             }
-            if self.dark_at.is_some_and(|at| Instant::now() >= at) {
-                self.dark_at = None;
-                // Before the dark, so no input falls between them.
-                self.screens.listen_for_wake();
-                self.step(Event::Dark);
+            match self.dark_wait.as_mut().map(|w| w.due(Instant::now())) {
+                Some(dark::Due::Listen) => self.screens.listen_for_wake(),
+                Some(dark::Due::Dark { listen }) => {
+                    self.dark_wait = None;
+                    // Before the dark, so no input falls between them.
+                    if listen {
+                        self.screens.listen_for_wake();
+                    }
+                    self.step(Event::Dark);
+                }
+                Some(dark::Due::Nothing) | None => {}
             }
             if Instant::now() >= next_tick {
                 next_tick = Instant::now() + TICK;
@@ -500,7 +507,7 @@ impl Daemon {
             }
             Msg::Resumed => {
                 self.generation += 1;
-                if self.dark_at.take().is_some() {
+                if self.dark_wait.take().is_some() {
                     log("input came back before the dark you asked for");
                 }
                 self.step(Event::Resumed);
@@ -594,7 +601,7 @@ impl Daemon {
                     Request::Dark { delay_ms } => {
                         log(&format!("asked: Dark in {delay_ms}ms"));
                         let delay = Duration::from_millis(*delay_ms).min(MAX_DELAY);
-                        self.dark_at = Some(Instant::now() + delay);
+                        self.dark_wait = Some(dark::Wait::new(Instant::now(), delay));
                         Some(Ok(()))
                     }
                     Request::Lock => Some(self.lock_by_hand()),
