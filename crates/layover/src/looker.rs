@@ -126,7 +126,7 @@ pub fn session_locked(lock_command: &[String], lock: &LockPids) -> bool {
 /// still runs. Never waits.
 pub fn own_locked(lock: &LockPids) -> bool {
     let told = lock.told.load(Ordering::Relaxed);
-    session_lock::holder(&paths::lock_file()).is_some_and(|h| h.locked)
+    session_lock::running_holder(&paths::lock_file()).is_some_and(|h| h.locked)
         || (told != 0 && session_lock::is_running(told))
 }
 

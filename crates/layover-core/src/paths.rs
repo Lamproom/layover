@@ -96,6 +96,14 @@ pub fn waybar_dir() -> PathBuf {
     env_dir("XDG_CONFIG_HOME").unwrap_or_else(|| home().join(".config")).join("waybar")
 }
 
+/// Shells set `UID` but rarely export it, so the environment can't say.
+#[cfg(unix)]
 fn uid() -> String {
-    std::env::var("UID").unwrap_or_else(|_| "user".into())
+    // SAFETY: geteuid only reads and can't fail.
+    unsafe { libc::geteuid() }.to_string()
+}
+
+#[cfg(not(unix))]
+fn uid() -> String {
+    "user".into()
 }

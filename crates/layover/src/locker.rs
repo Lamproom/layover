@@ -223,7 +223,7 @@ fn gave_way(status: std::io::Result<ExitStatus>) -> Result<(), String> {
     let (well, how) = status.map(ended).unwrap_or_else(|e| (false, e.to_string()));
     let by = Instant::now() + READY_WITHIN;
     while well && Instant::now() < by {
-        match session_lock::holder(&paths::lock_file()) {
+        match session_lock::running_holder(&paths::lock_file()) {
             Some(h) if h.locked => return Ok(()),
             // The other one is still asking the compositor.
             Some(_) => std::thread::sleep(POLL),

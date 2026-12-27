@@ -153,10 +153,13 @@ is not dumpable. The text the keyboard library hands over on the way there is
 wiped only in the copy `layover-lock` receives.
 
 It holds an flock on `$XDG_RUNTIME_DIR/layover/lock.pid` while it runs. The
-file holds its pid, and a second line, `locked`, once the compositor has
-confirmed the lock. Both must be true to count as locked: a locker that is
-starting or stuck holds the file without having locked anything. Readers take
-a shared lock, so two of them never mistake each other for a locker. A second
+folder must be the user's own and writable by nobody else, and the file a plain
+one, not a link: otherwise it says so and locks without the file. The file
+holds its pid, and a second line, `locked`, once the compositor has confirmed
+the lock. Both must be true to count as locked: a locker that is starting or
+stuck holds the file without having locked anything. Readers take a shared
+lock, so two of them never mistake each other for a locker, and count the
+holder only while its pid is a live `layover-lock` of the same user. A second
 `layover-lock` finds the first one locked and exits 0.
 
 The daemon passes it the write end of a pipe (`LAYOVER_LOCK_STATUS_FD`) and it

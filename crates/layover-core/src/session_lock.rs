@@ -40,10 +40,14 @@ pub enum Said {
 }
 
 pub fn read_status(bytes: &[u8]) -> Said {
-    match bytes.iter().position(|b| *b == b'\n') {
-        None => Said::Nothing,
-        Some(end) if &bytes[..=end] == READY.as_bytes() => Said::Locked,
-        Some(_) => Said::Unknown,
+    let ready = READY.as_bytes();
+    if bytes.starts_with(ready) {
+        Said::Locked
+    } else if ready.starts_with(bytes) {
+        Said::Nothing
+    } else {
+        // No later byte can make it the word.
+        Said::Unknown
     }
 }
 
@@ -63,30 +67,63 @@ pub fn parse_holder(text: &str) -> Option<Holder> {
 }
 
 #[cfg(target_os = "linux")]
-pub use file::{LockFile, holder, is_running};
+pub use file::{LockFile, holder, is_running, running_holder};
+
+/// Whether a `/proc/<pid>/status` is that of a live `layover-lock`. One that
+/// ended keeps its name until its parent collects it, and holds nothing.
+#[cfg(target_os = "linux")]
+fn is_live_locker(status: &str) -> bool {
+    let field = |name: &str| {
+        status.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':')).map(str::trim)
+    };
+    field("Name") == Some(PROGRAM) && field("State").is_some_and(|s| !s.starts_with(['Z', 'X']))
+}
 
 #[cfg(target_os = "linux")]
 mod file {
-    use super::{Holder, PROGRAM, parse_holder};
-    use std::fs::{File, OpenOptions, TryLockError};
+    use super::{Holder, is_live_locker, parse_holder};
+    use std::fs::{File, Metadata, OpenOptions, TryLockError};
     use std::io::{self, Read, Seek, Write};
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     use std::path::Path;
 
-    /// Whether `pid` is a running `layover-lock`, not another program that
-    /// got its number since.
-    pub fn is_running(pid: u32) -> bool {
-        std::fs::read_to_string(format!("/proc/{pid}/comm"))
-            .is_ok_and(|comm| comm.trim_end() == PROGRAM)
+    /// Whether `m` belongs to the user this runs as.
+    fn is_ours(m: &Metadata) -> bool {
+        // SAFETY: geteuid only reads and can't fail.
+        m.uid() == unsafe { libc::geteuid() }
     }
 
-    /// The `layover-lock` that holds the file at `path`, if one does.
+    /// Whether `pid` is a running `layover-lock` of this user's, not another
+    /// program that got its number since.
+    pub fn is_running(pid: u32) -> bool {
+        // The folder's own owner: the files in it are root's, since the
+        // locker is not dumpable.
+        let proc = format!("/proc/{pid}");
+        std::fs::metadata(&proc).is_ok_and(|m| is_ours(&m))
+            && std::fs::read_to_string(format!("{proc}/status")).is_ok_and(|s| is_live_locker(&s))
+    }
+
+    /// The [`holder`] of the file at `path`, if it is a running
+    /// `layover-lock`.
+    pub fn running_holder(path: &Path) -> Option<Holder> {
+        holder(path).filter(|h| is_running(h.pid))
+    }
+
+    /// Who the file at `path` says holds it, if something does.
     ///
     /// The probe takes a shared lock for an instant, so two probes never
     /// take each other for a locker; the locker itself tries again when one
     /// is in its way.
     pub fn holder(path: &Path) -> Option<Holder> {
-        let mut file = File::open(path).ok()?;
+        // Never waits: a FIFO there would, for someone to write.
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .ok()?;
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            return None;
+        }
         match file.try_lock_shared() {
             Err(TryLockError::WouldBlock) => {}
             _ => return None,
@@ -94,6 +131,20 @@ mod file {
         let mut text = String::new();
         file.read_to_string(&mut text).ok()?;
         parse_holder(&text)
+    }
+
+    /// Refuse a folder where someone else could swap the lock file. Without
+    /// XDG_RUNTIME_DIR it is in the shared temp folder, under a name anyone
+    /// can take first, with a link too.
+    fn check_dir(dir: &Path) -> io::Result<()> {
+        let m = std::fs::metadata(dir)?;
+        if !is_ours(&std::fs::symlink_metadata(dir)?) || !is_ours(&m) {
+            return Err(io::Error::other("its folder belongs to someone else"));
+        }
+        if m.mode() & 0o022 != 0 {
+            return Err(io::Error::other("others can write to its folder"));
+        }
+        Ok(())
     }
 
     /// The lock file, held.
@@ -105,6 +156,7 @@ mod file {
         pub fn take(path: &Path) -> io::Result<Option<LockFile>> {
             if let Some(dir) = path.parent() {
                 std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+                check_dir(dir)?;
             }
             let file = OpenOptions::new()
                 .read(true)
@@ -112,11 +164,13 @@ mod file {
                 .create(true)
                 .truncate(false)
                 .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
                 .open(path)?;
-            // Without XDG_RUNTIME_DIR it sits in the shared temp folder,
-            // where someone else could hold one to keep the lock away.
-            // SAFETY: geteuid only reads and can't fail.
-            if file.metadata()?.uid() != unsafe { libc::geteuid() } {
+            let m = file.metadata()?;
+            if !m.is_file() {
+                return Err(io::Error::other("the lock file is not a plain file"));
+            }
+            if !is_ours(&m) {
                 return Err(io::Error::other("the lock file belongs to someone else"));
             }
             match file.try_lock() {
@@ -125,6 +179,9 @@ mod file {
                 Err(TryLockError::Error(e)) => return Err(e),
             }
             let mut lock = LockFile(file);
+            // Empty first, unlike any later change: written over the text of
+            // a locker that died, this pid could stand above its `locked`.
+            lock.clear()?;
             lock.write(&format!("{}\n", std::process::id()))?;
             Ok(Some(lock))
         }
@@ -139,10 +196,12 @@ mod file {
             self.write("")
         }
 
+        /// Written over the old text and only then cut to length, so a
+        /// reader never finds the file empty in between.
         fn write(&mut self, text: &str) -> io::Result<()> {
             self.0.rewind()?;
-            self.0.set_len(0)?;
-            self.0.write_all(text.as_bytes())
+            self.0.write_all(text.as_bytes())?;
+            self.0.set_len(text.len() as u64)
         }
     }
 }
@@ -167,6 +226,7 @@ mod tests {
         assert_eq!(read_status(b"locked\n"), Said::Locked);
         assert_eq!(read_status(b"locked\nmore"), Said::Locked);
         assert_eq!(read_status(b"unlocked\n"), Said::Unknown);
+        assert_eq!(read_status(b"lockes"), Said::Unknown, "without waiting for the line to end");
     }
 
     #[test]
@@ -187,9 +247,91 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("layover-lockfile-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_change_never_shows_an_empty_file() {
+        let dir = scratch("rewrite");
+        let path = dir.join("lock.pid");
+        let mut held = LockFile::take(&path).unwrap().unwrap();
+        held.set_locked().unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let reader = s.spawn(|| {
+                let mut missed = 0;
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    missed += u32::from(!holder(&path).is_some_and(|h| h.locked));
+                }
+                missed
+            });
+            for _ in 0..20_000 {
+                held.set_locked().unwrap();
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(reader.join().unwrap(), 0);
+        });
+        held.clear().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_link_a_fifo_or_an_open_folder_is_refused() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = scratch("refused");
+        let path = dir.join("lock.pid");
+        let real = dir.join("real");
+        let _held = LockFile::take(&real).unwrap().unwrap();
+        symlink(&real, &path).unwrap();
+        assert!(holder(&real).is_some());
+        assert_eq!(holder(&path), None, "not through a link");
+        assert!(LockFile::take(&path).is_err());
+        std::fs::remove_file(&path).unwrap();
+
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a path of our own, for the length of the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert_eq!(holder(&path), None, "and without waiting for a writer");
+        assert!(LockFile::take(&path).is_err());
+        std::fs::remove_file(&path).unwrap();
+
+        let chmod = |mode| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        chmod(0o770);
+        assert!(LockFile::take(&path).is_err());
+        assert!(!path.exists());
+        chmod(0o755);
+        assert!(LockFile::take(&path).unwrap().is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_locker_that_ended_is_not_running() {
+        let status = |name: &str, state: &str| {
+            format!("Name:\t{name}\nUmask:\t0022\nState:\t{state}\nTgid:\t12\n")
+        };
+        assert!(is_live_locker(&status("layover-lock", "S (sleeping)")));
+        assert!(is_live_locker(&status("layover-lock", "R (running)")));
+        assert!(!is_live_locker(&status("layover-lock", "Z (zombie)")));
+        assert!(!is_live_locker(&status("layover-lock", "X (dead)")));
+        assert!(!is_live_locker(&status("layover-lock2", "S (sleeping)")));
+        assert!(!is_live_locker(&status("layover", "S (sleeping)")));
+        assert!(!is_live_locker(""));
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_file_is_held_until_it_is_dropped() {
-        let dir = std::env::temp_dir().join(format!("layover-lockfile-{}", std::process::id()));
+        let dir = scratch("held");
         let path = dir.join("lock.pid");
         assert_eq!(holder(&path), None, "no file");
         let mut held = LockFile::take(&path).unwrap().expect("nobody holds it");

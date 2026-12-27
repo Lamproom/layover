@@ -17,6 +17,6 @@ toml.workspace = true
 toml_edit.workspace = true
 anyhow.workspace = true
 
-# Whose the lock file is (`session_lock`).
-[target.'cfg(target_os = "linux")'.dependencies]
+# Who runs this (`paths`), and whose the lock file is (`session_lock`).
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true

@@ -131,8 +131,7 @@ fn take_turn() -> Turn {
                 return Turn::Ours(None);
             }
         }
-        let holder = session_lock::holder(&path).filter(|h| session_lock::is_running(h.pid));
-        match holder {
+        match session_lock::running_holder(&path) {
             Some(h) if h.locked => return Turn::Theirs,
             Some(_) if Instant::now() >= by => return Turn::Theirs,
             None if Instant::now() >= by => {
