@@ -810,6 +810,16 @@ impl Daemon {
         } else if told.compare_exchange(pid, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
             log("the session is unlocked");
             self.step(Event::LockSeen { locked: false });
+        } else if told.load(Ordering::Relaxed) == 0 && self.model.locked() {
+            // This daemon started under a locked session, so that locker
+            // never told it that it locked. Its word alone could be wrong
+            // (another lock may have the session): look.
+            self.recheck_lock();
+            if self.model.locked() {
+                self.look(Look::Lock);
+            } else {
+                log("the session is unlocked");
+            }
         }
     }
 
