@@ -1294,7 +1294,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "layover"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -1318,7 +1318,7 @@ dependencies = [
 
 [[package]]
 name = "layover-board"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-channel",
  "bar-anchor",
@@ -1330,7 +1330,7 @@ dependencies = [
 
 [[package]]
 name = "layover-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -1342,7 +1342,7 @@ dependencies = [
 
 [[package]]
 name = "layover-hacks"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "bytemuck",
