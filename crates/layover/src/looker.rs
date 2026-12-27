@@ -2,7 +2,7 @@
 //! of its own: `pactl` and Hyprland can hang, and the daemon's loop must not
 //! wait for them.
 
-use crate::daemon::{Msg, command_output, hyprland_request};
+use crate::daemon::{Msg, command_output};
 use crate::log::log;
 use layover_core::config::{AudioHold, Config};
 use layover_core::holds::{self, HoldSnapshot, Outage};
@@ -54,7 +54,8 @@ pub fn start(cfg: &Config, lock_pid: Arc<AtomicU32>, tx: Sender<Msg>) -> Sender<
 fn read(cfg: &Config, hyprland: &mut Outage, pactl: &mut Outage) -> HoldSnapshot {
     let mut h = HoldSnapshot::default();
     if cfg.holds.inhibitors && hyprland_here() {
-        let read = hyprland_request("j/clients")
+        let read = bar_anchor::hypr::query("j/clients")
+            .ok()
             .and_then(|json| holds::inhibiting_classes(&json, &cfg.holds.ignore).ok());
         if hyprland.read(read.is_some()) {
             h.unreadable = Some("Hyprland".into());
@@ -92,7 +93,7 @@ fn read(cfg: &Config, hyprland: &mut Outage, pactl: &mut Outage) -> HoldSnapshot
 
 /// Whether this session runs under Hyprland with its socket in place.
 pub fn hyprland_here() -> bool {
-    crate::daemon::hyprland_socket().is_some_and(|p| p.exists())
+    bar_anchor::hypr::socket().is_some()
 }
 
 /// Whether the session is locked: the compositor's word when it gives one,
@@ -104,7 +105,7 @@ pub fn session_locked(lock_command: &[String], lock_pid: &AtomicU32) -> bool {
 
 /// Whether the compositor says the session is locked, when it can.
 pub fn compositor_locked() -> Option<bool> {
-    holds::session_locked(&hyprland_request("j/locked")?)
+    holds::session_locked(&bar_anchor::hypr::query("j/locked").ok()?)
 }
 
 /// Whether the lock program is running, by process name.

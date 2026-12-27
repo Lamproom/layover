@@ -1,49 +1,11 @@
-//! Asking the desk: Hyprland's socket and other programs' output. Portable:
-//! where there is no Hyprland (Windows, macOS) every answer is None.
+//! Running external commands (`pactl`) with a timeout.
 
-#[cfg(unix)]
-use std::io::{Read, Write};
-#[cfg(unix)]
-use std::os::unix::net::UnixStream;
-#[cfg(unix)]
-use std::path::PathBuf;
-#[cfg(target_os = "linux")]
+use std::io::Read;
 use std::process::{Command, Stdio};
-#[cfg(target_os = "linux")]
 use std::sync::mpsc;
-#[cfg(unix)]
 use std::time::{Duration, Instant};
 
-/// Where Hyprland's request socket is, for a session it runs.
-#[cfg(unix)]
-pub(crate) fn hyprland_socket() -> Option<PathBuf> {
-    let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
-    let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
-    Some(std::path::Path::new(&runtime).join("hypr").join(sig).join(".socket.sock"))
-}
-
-/// Ask Hyprland's socket. None when not under Hyprland or it doesn't answer
-/// within 2 seconds.
-#[cfg(unix)]
-pub(crate) fn hyprland_request(req: &str) -> Option<String> {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut s = UnixStream::connect(hyprland_socket()?).ok()?;
-    s.set_write_timeout(Some(Duration::from_secs(2))).ok()?;
-    s.write_all(req.as_bytes()).ok()?;
-    let mut out = Vec::new();
-    let mut buf = [0u8; 16 * 1024];
-    loop {
-        let left = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())?;
-        s.set_read_timeout(Some(left)).ok()?;
-        match s.read(&mut buf).ok()? {
-            0 => return String::from_utf8(out).ok(),
-            n => out.extend_from_slice(&buf[..n]),
-        }
-    }
-}
-
 /// A program's stdout, or None if it is missing, fails or takes over 3 s.
-#[cfg(target_os = "linux")]
 pub(crate) fn command_output(prog: &str, args: &[&str]) -> Option<String> {
     let mut child = Command::new(prog)
         .args(args)
@@ -77,10 +39,4 @@ pub(crate) fn command_output(prog: &str, args: &[&str]) -> Option<String> {
             }
         }
     }
-}
-
-/// No Hyprland here.
-#[cfg(not(unix))]
-pub(crate) fn hyprland_request(_req: &str) -> Option<String> {
-    None
 }

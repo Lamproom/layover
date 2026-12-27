@@ -11,6 +11,7 @@
 mod audition;
 #[cfg(target_os = "linux")]
 mod daemon;
+#[cfg(target_os = "linux")]
 mod desk;
 #[cfg(target_os = "linux")]
 mod doctor;
@@ -607,7 +608,8 @@ fn thumbs_cmd(rest: &[String]) -> Result<i32> {
         .collect();
     // Stable: the rest keep their order.
     hacks.sort_by_key(|h| first.iter().position(|id| *id == h.id).unwrap_or(first.len()));
-    let canvas = desk::hyprland_request("j/monitors")
+    let canvas = bar_anchor::hypr::query("j/monitors")
+        .ok()
         .and_then(|j| canvas_from_hyprland(&j))
         .unwrap_or([2560.0, 1440.0]);
     let size = size_for(canvas, THUMB_WIDTH);
@@ -657,7 +659,7 @@ fn wear_cmd(rest: &[String]) -> Result<i32> {
     let hacks = layover_hacks::rotation(&args.ids).map_err(|e| anyhow!(e))?;
     let desk = args
         .desk
-        .or_else(|| desk::hyprland_request("j/monitors").and_then(|j| desk_from_hyprland(&j)))
+        .or_else(|| bar_anchor::hypr::query("j/monitors").ok().and_then(|j| desk_from_hyprland(&j)))
         .unwrap_or_else(wear::Desk::g9);
     std::fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
     let gpu = layover_hacks::gpu::Gpu::headless()?;

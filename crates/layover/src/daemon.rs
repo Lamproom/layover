@@ -28,7 +28,7 @@ use std::sync::atomic::AtomicU32;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-pub(crate) use crate::desk::{command_output, hyprland_request, hyprland_socket};
+pub(crate) use crate::desk::command_output;
 
 pub enum Msg {
     Idled(Station),

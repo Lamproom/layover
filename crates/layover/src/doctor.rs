@@ -285,7 +285,7 @@ pub fn checks() -> Vec<Check> {
     });
     out.push(pactl());
     if cfg.holds.inhibitors {
-        out.push(match crate::daemon::hyprland_request("j/clients") {
+        out.push(match bar_anchor::hypr::query("j/clients").ok() {
             Some(_) => Check::ok("Hyprland IPC", "idle inhibitors are read from its clients"),
             None if crate::looker::hyprland_here() => {
                 Check::fail("Hyprland IPC", "its socket is there but doesn't answer")
