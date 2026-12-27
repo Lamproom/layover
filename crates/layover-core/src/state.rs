@@ -52,8 +52,11 @@ pub enum Event {
     LockFailed { why: String },
     /// Whether the session is locked, read away from a station.
     LockSeen { locked: bool },
-    /// Something else asked for the lock (`loginctl lock-session`).
-    LockAsked,
+    /// Someone asked for the lock (`layover lock`, `loginctl lock-session`),
+    /// and who.
+    LockAsked { by: &'static str },
+    /// `layover dark`: darken the screens now, until the next input.
+    Dark,
     /// The machine is about to sleep.
     Sleep,
     /// Every output was off when the daemon started.
@@ -649,7 +652,15 @@ impl Model {
                     self.dark_due = None;
                 }
             }
-            Event::LockAsked => self.ask_lock("logind asked".into(), &mut out),
+            Event::LockAsked { by } => self.ask_lock(format!("{by} asked"), &mut out),
+            Event::Dark => {
+                if self.phase == Phase::Dark {
+                    // A screen may have come back on by itself.
+                    out.push(Effect::ScreensOff);
+                } else {
+                    self.darken(&mut out, "you asked".into());
+                }
+            }
             Event::Sleep => {
                 if self.rules.lock_before_sleep && self.rules.lock != LockAt::Off {
                     self.ask_lock("the machine is going to sleep".into(), &mut out);
@@ -808,6 +819,14 @@ impl Model {
             }
             Station::Dark => {
                 if self.phase == Phase::Dark {
+                    // Darkened by hand, or found dark at start: the lock
+                    // that comes with the dark is still due.
+                    if self.rules.lock == LockAt::Dark && !self.locked {
+                        if let Some(why) = self.hold_reason(Station::Lock, holds) {
+                            return self.hold(station, why, out);
+                        }
+                        self.ask_lock(format!("{} idle", self.rules.dark_span), out);
+                    }
                     return;
                 }
                 if let Some(why) = self.hold_reason(station, holds) {
@@ -920,6 +939,11 @@ impl Model {
         if self.rules.lock == LockAt::Dark {
             self.ask_lock("with the dark".into(), out);
         }
+        self.darken(out, why);
+    }
+
+    /// Darken the screens, whatever that means for the lock.
+    fn darken(&mut self, out: &mut Vec<Effect>, why: String) {
         if self.phase == Phase::Saver {
             out.push(Effect::StopSaver);
         }
@@ -1221,7 +1245,7 @@ mod tests {
         m.step(1210, Event::Resumed);
         assert!(m.step(1300, Event::Tick).is_empty());
         assert_eq!(m.lamp().class, "error");
-        m.step(1310, Event::LockAsked);
+        m.step(1310, Event::LockAsked { by: "you" });
         m.step(1311, Event::LockConfirmed);
         assert_eq!(m.lamp().class, "armed");
         assert!(!whats(&m).iter().any(|w| w.starts_with("Locked: 20m")));
@@ -1294,6 +1318,39 @@ mod tests {
     }
 
     #[test]
+    fn dark_by_hand_ignores_holds_and_any_input_ends_it() {
+        let mut m = model("");
+        m.step(5, Event::Hold { secs: 3600 });
+        assert_eq!(m.step(10, Event::Dark), [ScreensOff], "it darkens, it doesn't lock");
+        assert_eq!(m.phase(), Phase::Dark);
+        assert_eq!(m.step(12, Event::Dark), [ScreensOff], "asked twice");
+        assert_eq!(m.step(13, Event::Resumed), [ScreensOn]);
+
+        let mut m = model("");
+        reach(&mut m, 900, Station::Saver, quiet());
+        assert_eq!(m.step(910, Event::Dark), [StopSaver, ScreensOff]);
+    }
+
+    #[test]
+    fn a_desk_left_dark_by_hand_still_locks_with_the_dark() {
+        let mut m = model("");
+        m.step(10, Event::Dark);
+        let mic = HoldSnapshot { mic: true, ..Default::default() };
+        assert_eq!(reach(&mut m, 3600, Station::Dark, mic), [Retry { after: 60 }]);
+        assert_eq!(m.step(3660, Event::Retry { holds: quiet(), locked: false }), [Lock]);
+        m.step(3661, Event::LockConfirmed);
+        assert!(reach_locked(&mut m, 3700).is_empty());
+
+        let mut off = model("[line]\nlock = \"off\"");
+        off.step(10, Event::Dark);
+        assert!(reach(&mut off, 3600, Station::Dark, quiet()).is_empty());
+    }
+
+    fn reach_locked(m: &mut Model, at: u64) -> Vec<Effect> {
+        m.step(at, Event::Reached { station: Station::Dark, holds: quiet(), locked: true })
+    }
+
+    #[test]
     fn now_works_again_after_an_unlock() {
         let mut m = model("");
         reach(&mut m, 3600, Station::Dark, quiet());
@@ -1308,7 +1365,7 @@ mod tests {
     fn sleep_and_logind_lock_the_session_once() {
         let mut m = model("");
         assert_eq!(m.step(10, Event::Sleep), [Lock]);
-        assert!(m.step(10, Event::LockAsked).is_empty(), "one lock at a time");
+        assert!(m.step(10, Event::LockAsked { by: "logind" }).is_empty(), "one lock at a time");
         m.step(11, Event::LockConfirmed);
         assert!(m.step(11, Event::Sleep).is_empty());
         assert!(m.step(80, Event::Tick).is_empty(), "someone is at the desk");

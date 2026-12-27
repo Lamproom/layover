@@ -27,7 +27,6 @@ stow = ""
 package = "lamproom-layover-bin"
 # Run once after the package is installed and its stow package is linked.
 setup = [
-  "sudo pacman -S --needed hyprlock",
   "systemctl --user enable --now layover.service",
 ]
 # Run after installing (and stowing) to check the setup.

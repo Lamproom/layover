@@ -6,7 +6,9 @@ use crate::daemon::{Msg, command_output};
 use crate::log::log;
 use layover_core::config::{AudioHold, Config};
 use layover_core::holds::{self, HoldSnapshot, Outage};
+use layover_core::paths;
 use layover_core::protocol::Reply;
+use layover_core::session_lock;
 use layover_core::state::Station;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -34,7 +36,7 @@ impl Look {
 
 /// Starts the thread. `generation` goes back with each answer, so one that
 /// was asked before input came back can be told from a fresh one.
-pub fn start(cfg: &Config, lock_pid: Arc<AtomicU32>, tx: Sender<Msg>) -> Sender<(u64, Look)> {
+pub fn start(cfg: &Config, lock: LockPids, tx: Sender<Msg>) -> Sender<(u64, Look)> {
     let (ask, asked) = mpsc::channel::<(u64, Look)>();
     let cfg = cfg.clone();
     let _ = std::thread::Builder::new().name("looker".into()).spawn(move || {
@@ -42,7 +44,7 @@ pub fn start(cfg: &Config, lock_pid: Arc<AtomicU32>, tx: Sender<Msg>) -> Sender<
         let mut pactl = Outage::default();
         for (generation, look) in asked {
             let holds = look.wants_holds().then(|| read(&cfg, &mut hyprland, &mut pactl));
-            let locked = session_locked(&cfg.line.lock_command, &lock_pid);
+            let locked = session_locked(&cfg.line.lock_command, &lock);
             if tx.send(Msg::Looked { generation, look, holds, locked }).is_err() {
                 return;
             }
@@ -96,11 +98,36 @@ pub fn hyprland_here() -> bool {
     bar_anchor::hypr::socket().is_some()
 }
 
-/// Whether the session is locked: the compositor's word when it gives one,
-/// else whether the lock this daemon started, or one of the same name, runs.
-pub fn session_locked(lock_command: &[String], lock_pid: &AtomicU32) -> bool {
+/// The lock programs the daemon knows of, by pid (0: none).
+#[derive(Clone, Default)]
+pub struct LockPids {
+    /// The one this daemon started, while it runs.
+    pub started: Arc<AtomicU32>,
+    /// The `layover-lock` that said it locked the session.
+    pub told: Arc<AtomicU32>,
+}
+
+/// Whether the session is locked: first what `layover-lock` says, whoever
+/// started it. With another lock command, then the compositor's word when it
+/// gives one, else whether that command runs.
+pub fn session_locked(lock_command: &[String], lock: &LockPids) -> bool {
+    if own_locked(lock) {
+        return true;
+    }
+    if session_lock::is_own(lock_command) {
+        return false;
+    }
     compositor_locked()
-        .unwrap_or_else(|| lock_pid.load(Ordering::Relaxed) != 0 || lock_running(lock_command))
+        .unwrap_or_else(|| lock.started.load(Ordering::Relaxed) != 0 || lock_running(lock_command))
+}
+
+/// Whether a `layover-lock` has the session locked: one holds the lock file
+/// and wrote there that the compositor locked, or told the daemon so and
+/// still runs. Never waits.
+pub fn own_locked(lock: &LockPids) -> bool {
+    let told = lock.told.load(Ordering::Relaxed);
+    session_lock::holder(&paths::lock_file()).is_some_and(|h| h.locked)
+        || (told != 0 && session_lock::is_running(told))
 }
 
 /// Whether the compositor says the session is locked, when it can.

@@ -19,6 +19,10 @@ the care pass, the wear test or a default.
   runs each tool's `bar` command), the saver
   (`saver.rs`: overlay surfaces through smithay-client-toolkit), the CLI and
   the waybar module.
+- `layover-lock`: the lock screen, a program of its own. No GPU, no GTK, no
+  `unwrap` outside tests, and only `PAM_SUCCESS` may unlock. Never test it on
+  the desk you work on or with real PAM: a nested compositor and a stand-in
+  `libpam` keep a mistake from locking you out.
 - `bar-anchor` is no longer in this repo: it's the shared
   [bar-anchor](https://github.com/Lamproom/bar-anchor) crate, pinned by tag in the root `Cargo.toml`.
   Change it there and move the tag; its `Anchor` JSON must stay

@@ -20,8 +20,8 @@ saver = "15m"
 dark = "1h"
 
 # When the session locks: "dark" (as the screens go off), a duration, or
-# "off". Until Layover has its own lock, hyprlock shows a still screenshot
-# and clock, which is why the default locks as the screens go off.
+# "off". A hack looks after the panel better than a lock screen does, which
+# is why the default locks as the screens go off.
 lock = "dark"
 
 # While a lock screen is up and the screens are on (you locked by hand, or
@@ -30,11 +30,12 @@ lock = "dark"
 # panel for longer; "off" keeps it there until you come back.
 locked_dark = "1m"
 
-# The program that locks the session. hyprlock needs its own config
-# (~/.config/hypr/hyprlock.conf): without one it exits and nothing locks.
+# The program that locks the session: layover-lock is Layover's own. Another
+# locker works too, for example ["swaylock"] or ["hyprlock"] (which needs its
+# own ~/.config/hypr/hyprlock.conf: without one it exits and nothing locks).
 # Layover counts the session as locked only once the lock is up, tries again
 # when it fails, and says so on the lamp.
-lock_command = ["hyprlock"]
+lock_command = ["layover-lock"]
 
 # Lock before the machine sleeps, and wait for the lock to be up. Not used
 # while lock is "off". `loginctl lock-session` runs lock_command either way.

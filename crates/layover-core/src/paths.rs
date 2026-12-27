@@ -68,6 +68,11 @@ pub fn socket() -> PathBuf {
     runtime_dir().join("daemon.sock")
 }
 
+/// Held (`flock`) by `layover-lock` for as long as it runs.
+pub fn lock_file() -> PathBuf {
+    runtime_dir().join("lock.pid")
+}
+
 pub fn log_file() -> PathBuf {
     state_dir().join("daemon.log")
 }

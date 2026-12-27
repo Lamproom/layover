@@ -1,0 +1,29 @@
+[package]
+name = "layover-lock"
+description = "Layover's lock screen: ext-session-lock-v1, drawn on the CPU, unlocked by PAM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "layover-lock"
+path = "src/main.rs"
+
+# The lock is Linux (Wayland) only.
+[target.'cfg(target_os = "linux")'.dependencies]
+layover-core = { path = "../layover-core" }
+anyhow.workspace = true
+serde_json.workspace = true
+libc.workspace = true
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "xkbcommon"] }
+wayland-client = "0.31"
+cairo-rs = "0.22"
+pango = "0.22"
+pangocairo = "0.22"
+zeroize = "1"
+# logind's LockedHint, the way the daemon talks to logind.
+zbus = { version = "6", default-features = false, features = ["default-rt"] }

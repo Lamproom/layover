@@ -4,7 +4,7 @@
 //! what happens when belong in the model, with a test.
 
 use crate::log::log;
-use crate::looker::{self, Look};
+use crate::looker::{self, LockPids, Look};
 use crate::wayland::{self, Screens};
 use anyhow::{Context, Result, bail};
 use layover_core::board::{BoardEvent, HackView};
@@ -15,6 +15,8 @@ use layover_core::holds::HoldSnapshot;
 use layover_core::lamp::Lamp;
 use layover_core::paths;
 use layover_core::protocol::{Reply, Request};
+use layover_core::session_lock;
+use layover_core::span::MAX_DELAY;
 use layover_core::state::{Effect, Event, Model, Phase, Station};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -23,8 +25,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -117,8 +118,9 @@ struct Daemon {
     generation: u64,
     /// A board look is on its way.
     board_look: bool,
-    /// The lock program this daemon started, while it runs (0: none).
-    lock_pid: Arc<AtomicU32>,
+    lock: LockPids,
+    /// When `layover dark` darkens the screens, while it waits.
+    dark_at: Option<Instant>,
     /// The sleep waiting for the lock.
     sleeping: Option<Sender<()>>,
     saver_pid: Option<u32>,
@@ -286,8 +288,8 @@ pub fn run(cfg: Config, problems: Vec<String>) -> Result<()> {
     spawn_listener(listener, tx.clone());
     let feeds = crate::feeds::Manager::start(&cfg.feeds, &tx);
     crate::logind::start(&cfg, tx.clone());
-    let lock_pid = Arc::new(AtomicU32::new(0));
-    let ask = looker::start(&cfg, lock_pid.clone(), tx.clone());
+    let lock = LockPids::default();
+    let ask = looker::start(&cfg, lock.clone(), tx.clone());
     for u in layover_hacks::unknown_ids(&cfg.saver) {
         log(&format!("note: {u}"));
     }
@@ -324,7 +326,8 @@ pub fn run(cfg: Config, problems: Vec<String>) -> Result<()> {
         ask,
         generation: 0,
         board_look: false,
-        lock_pid,
+        lock,
+        dark_at: None,
         sleeping: None,
         saver_pid: None,
         stop_by: None,
@@ -437,10 +440,19 @@ impl Daemon {
             if self.warm.moving() {
                 wait = wait.min(Duration::from_millis(50));
             }
+            if let Some(at) = self.dark_at {
+                wait = wait.min(at.saturating_duration_since(Instant::now()));
+            }
             match rx.recv_timeout(wait) {
                 Ok(msg) => self.handle(msg)?,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => bail!("every sender is gone"),
+            }
+            if self.dark_at.is_some_and(|at| Instant::now() >= at) {
+                self.dark_at = None;
+                // Before the dark, so no input falls between them.
+                self.screens.listen_for_wake();
+                self.step(Event::Dark);
             }
             if Instant::now() >= next_tick {
                 next_tick = Instant::now() + TICK;
@@ -488,16 +500,16 @@ impl Daemon {
             }
             Msg::Resumed => {
                 self.generation += 1;
+                if self.dark_at.take().is_some() {
+                    log("input came back before the dark you asked for");
+                }
                 self.step(Event::Resumed);
                 // Whoever came back may have unlocked the session since.
                 if self.model.locked() {
                     self.look(Look::Lock);
                 }
             }
-            Msg::LockUp => {
-                log("the session is locked");
-                self.step(Event::LockConfirmed);
-            }
+            Msg::LockUp => self.locked(),
             Msg::LockFailed(why) => {
                 log(&format!("the lock failed: {why}"));
                 self.step(Event::LockFailed { why });
@@ -505,11 +517,13 @@ impl Daemon {
             Msg::Unlocked => self.step(Event::LockSeen { locked: false }),
             Msg::LockAsked => {
                 log("logind asked for the lock");
-                self.step(Event::LockAsked);
+                self.recheck_lock();
+                self.step(Event::LockAsked { by: "logind" });
             }
             Msg::Sleep(done) => {
                 log("the machine is going to sleep");
                 self.sleeping = Some(done);
+                self.recheck_lock();
                 self.step(Event::Sleep);
             }
             Msg::OutputAdded => {
@@ -577,6 +591,23 @@ impl Daemon {
                 let done = match &req {
                     Request::Rotation { hack, weight } => Some(self.set_weight(hack, *weight)),
                     Request::Next { hack } => Some(self.set_next(hack.as_deref())),
+                    Request::Dark { delay_ms } => {
+                        log(&format!("asked: Dark in {delay_ms}ms"));
+                        let delay = Duration::from_millis(*delay_ms).min(MAX_DELAY);
+                        self.dark_at = Some(Instant::now() + delay);
+                        Some(Ok(()))
+                    }
+                    Request::Lock => Some(self.lock_by_hand()),
+                    Request::LockState { locked, pid } => {
+                        self.lock_state(*locked, *pid);
+                        Some(Ok(()))
+                    }
+                    Request::Picking { on } => {
+                        self.warm.ask_picking(*on);
+                        // Before the answer: the picker reads the screen next.
+                        self.step_warm();
+                        Some(Ok(()))
+                    }
                     Request::Warm { on } => {
                         if self.warm.enabled() {
                             self.warm.set_off(!on);
@@ -605,7 +636,13 @@ impl Daemon {
                     | Request::Board
                     | Request::Line
                     | Request::Audition => None,
-                    Request::Rotation { .. } | Request::Next { .. } | Request::Warm { .. } => None,
+                    Request::Rotation { .. }
+                    | Request::Next { .. }
+                    | Request::Warm { .. }
+                    | Request::Dark { .. }
+                    | Request::Lock
+                    | Request::LockState { .. }
+                    | Request::Picking { .. } => None,
                     Request::Hold { secs } => Some(Event::Hold { secs }),
                     Request::Extend { secs } => Some(Event::Extend { secs }),
                     Request::Release => Some(Event::Release),
@@ -727,6 +764,53 @@ impl Daemon {
             }
         }
         Ok(())
+    }
+
+    /// The lock is up.
+    fn locked(&mut self) {
+        // The locker's pipe and its own word can both say so.
+        if !self.model.locked() {
+            log("the session is locked");
+        }
+        self.step(Event::LockConfirmed);
+    }
+
+    /// A lock that ended unseen must not keep the next one from starting:
+    /// asking again costs nothing, `layover-lock` gives way to a running one.
+    fn recheck_lock(&mut self) {
+        if self.model.locked()
+            && session_lock::is_own(&self.cfg.line.lock_command)
+            && !looker::own_locked(&self.lock)
+        {
+            self.step(Event::LockSeen { locked: false });
+        }
+    }
+
+    /// `layover lock`.
+    fn lock_by_hand(&mut self) -> Result<()> {
+        if self.cfg.line.lock_command.is_empty() {
+            bail!("line.lock_command is empty, so there is nothing to lock with");
+        }
+        log("asked: Lock");
+        self.recheck_lock();
+        self.step(Event::LockAsked { by: "you" });
+        Ok(())
+    }
+
+    /// `layover-lock` says it locked the session or let go of it, whoever
+    /// started it.
+    fn lock_state(&mut self, locked: bool, pid: u32) {
+        let told = &self.lock.told;
+        if locked {
+            if !session_lock::is_running(pid) {
+                return log(&format!("pid {pid} says it locked, but it is not layover-lock"));
+            }
+            told.store(pid, Ordering::Relaxed);
+            self.locked();
+        } else if told.compare_exchange(pid, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            log("the session is unlocked");
+            self.step(Event::LockSeen { locked: false });
+        }
     }
 
     /// Writes how often `id` comes up into the config and takes the new
@@ -874,7 +958,7 @@ impl Daemon {
             }
             Effect::Lock => {
                 log("locking");
-                crate::locker::start(&self.cfg.line.lock_command, &self.lock_pid, &self.tx);
+                crate::locker::start(&self.cfg.line.lock_command, &self.lock.started, &self.tx);
             }
             Effect::ScreensOff => {
                 log(if self.cfg.line.dark_with == DarkWith::Black {

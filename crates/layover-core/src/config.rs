@@ -50,7 +50,7 @@ impl Default for Line {
             dark: Span::mins(60),
             lock: LockAt::Dark,
             locked_dark: Span::mins(1),
-            lock_command: vec!["hyprlock".into()],
+            lock_command: vec![crate::session_lock::PROGRAM.into()],
             lock_before_sleep: true,
             dark_with: DarkWith::Standby,
             dark_command: vec![],

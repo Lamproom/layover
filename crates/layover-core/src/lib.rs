@@ -10,6 +10,7 @@ pub mod holds;
 pub mod lamp;
 pub mod paths;
 pub mod protocol;
+pub mod session_lock;
 pub mod span;
 pub mod state;
 pub mod thumbs;

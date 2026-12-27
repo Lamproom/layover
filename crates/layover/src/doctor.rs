@@ -294,7 +294,11 @@ pub fn checks() -> Vec<Check> {
         });
     }
     let prog = cfg.line.lock_command.first().map(String::as_str).unwrap_or("");
-    out.push(doctor::lock(&cfg, crate::feeds::resolve(prog), doctor::hyprlock_config()));
+    out.push(doctor::lock(&cfg, crate::locker::find(prog), doctor::hyprlock_config()));
+    if layover_core::session_lock::is_own(&cfg.line.lock_command) {
+        let service = |name: &str| Path::new("/etc/pam.d").join(name).is_file();
+        out.push(doctor::pam(service("layover"), service("login")));
+    }
     out.push(match crate::logind::check() {
         Ok(()) if !cfg.line.lock_before_sleep => {
             Check::info("logind", "answers; line.lock_before_sleep is off")

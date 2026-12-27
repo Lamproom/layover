@@ -69,12 +69,16 @@ Every hack wears the panel evenly, gently and briefly.
 | After | What happens |
 | --- | --- |
 | 15 minutes idle | A hack starts. Any key, click or real pointer movement dismisses it. |
-| 1 hour idle | The session locks (hyprlock) and the screens turn off. |
+| 1 hour idle | The session locks and the screens turn off. |
 
 While a lock screen is up and the screens are on, they turn off after a
 minute: a lock screen doesn't move. Both timings go down to 1 minute or off.
 The session also locks before the machine sleeps and when something runs
 `loginctl lock-session`.
+
+`layover lock` locks now. `layover dark` turns the screens off now, until the
+next key or mouse move; on a shortcut, `layover dark --delay 600ms` gives you
+time to take your hand off the mouse.
 
 When something goes wrong, Layover tries again and says so. A saver that dies
 is started again, a lock that doesn't come up is run again and never counts
@@ -162,7 +166,8 @@ curl -fLO https://github.com/Lamproom/layover/releases/latest/download/layover-x
 curl -fLO https://github.com/Lamproom/layover/releases/latest/download/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf layover-x86_64-unknown-linux-gnu.tar.gz
-install -Dm755 layover layover-board -t ~/.local/bin/
+install -Dm755 layover layover-board layover-lock -t ~/.local/bin/
+sudo install -Dm644 pam/layover /etc/pam.d/layover
 ```
 
 Or build it, which needs Rust and git (for the commit `layover --version`
@@ -170,16 +175,19 @@ shows):
 
 ```sh
 cargo build --release --locked
-install -Dm755 target/release/layover target/release/layover-board -t ~/.local/bin/
+install -Dm755 target/release/{layover,layover-board,layover-lock} -t ~/.local/bin/
+sudo install -Dm644 packaging/pam/layover /etc/pam.d/layover
 ```
 
 It needs a Vulkan driver, `pactl` (for the audio and microphone holds),
 GTK4 and `gtk4-layer-shell` (for the drawer) and a compositor with
-`ext-idle-notify-v1`, `wlr-layer-shell` and `wlr-output-power-management`.
+`ext-idle-notify-v1`, `wlr-layer-shell`, `wlr-output-power-management` and
+`ext-session-lock-v1` (for the lock).
 
-It locks with `hyprlock`, which needs its own config at
-`~/.config/hypr/hyprlock.conf`: without one it exits and nothing locks.
-Another locker goes in `lock_command`, for example `["swaylock"]`.
+It locks with its own `layover-lock`, which checks your password through PAM.
+Another locker goes in `lock_command`, for example `["swaylock"]` or
+`["hyprlock"]` (which needs its own `~/.config/hypr/hyprlock.conf`: without one
+it exits and nothing locks).
 
 Start the daemon with your session, in place of hypridle. It covers
 hypridle's idle timeouts, `lock-session` and locking before sleep. It doesn't
@@ -241,9 +249,12 @@ is how a port is checked without watching it.
 
 ## Locking, and a YubiKey on the lock screen
 
-Layover runs your lock command (`hyprlock` by default) as the screens go off,
-and never draws a password prompt itself. To unlock hyprlock with a touch of
-a YubiKey instead of (or as well as) your password, use `pam_u2f`. A
+`layover-lock` shows a dim clock and a password field on black, and moves them
+every minute so they wear the panel evenly. It draws without the GPU, and if it
+ever crashes the session stays locked. Type your password and press Enter; Escape
+clears the field.
+
+To unlock with a touch of a YubiKey instead of (or as well as) your password, use `pam_u2f`. A
 suggestion, not tested on every setup:
 
 ```sh
@@ -252,15 +263,17 @@ mkdir -p ~/.config/Yubico
 pamu2fcfg > ~/.config/Yubico/u2f_keys      # touch the key when it blinks
 ```
 
-Then add one line to `/etc/pam.d/hyprlock`, above `auth include login`:
+Then add one line to `/etc/pam.d/layover`, above `auth include login`:
 
 ```
-auth sufficient pam_u2f.so cue
+auth sufficient pam_u2f.so
 ```
 
 `sufficient` lets the key alone unlock; `required` asks for the key and your
-password. Keep a root shell open while you try it, lock with your usual
-bind, press Enter on the empty field and touch the key when the cue shows.
+password. Keep a root shell open while you try it. Enter on an empty field does
+nothing, so to use the key alone type any one character, press Enter and touch
+the key when it blinks. If you don't touch it, that character is tried as
+your password and counts as a wrong one.
 
 ## The lamp
 

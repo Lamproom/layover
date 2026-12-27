@@ -18,6 +18,10 @@ const CATCH_UP_PER_SEC: f64 = 0.5;
 /// Lineside's color picker's layer-shell namespace.
 const PICKER: &str = "lineside-picker";
 
+/// How long a picker that asked for true colors gets before the night light
+/// comes back without its word.
+const PICKING_FOR: Duration = Duration::from_secs(120);
+
 pub struct NightLight {
     cfg: Warm,
     /// The compositor offers gamma control.
@@ -31,8 +35,10 @@ pub struct NightLight {
     sent: Option<f64>,
     /// Off until this Unix second.
     off_until: Option<u64>,
-    /// Lineside's picker is open.
-    picking: bool,
+    /// Lineside's picker is open, as its layer on Hyprland says.
+    layer_open: bool,
+    /// A picker asked for true colors (`{"cmd":"picking"}`), until then.
+    asked_until: Option<Instant>,
     last_step: Instant,
 }
 
@@ -76,7 +82,8 @@ impl NightLight {
             shown: 0.0,
             sent: None,
             off_until,
-            picking: false,
+            layer_open: false,
+            asked_until: None,
             last_step: Instant::now(),
         }
     }
@@ -132,13 +139,32 @@ impl NightLight {
         });
     }
 
+    /// Lineside's picker opened or closed, by its layer.
     pub fn set_picking(&mut self, on: bool) {
-        if on != self.picking {
-            self.picking = on;
-            log(if on {
-                "night light paused while a color is picked"
-            } else {
+        let was = self.picking();
+        self.layer_open = on;
+        self.note_picking(was);
+    }
+
+    /// A picker says it opened or closed. One that never says it closed (it
+    /// crashed) is forgotten after [`PICKING_FOR`].
+    pub fn ask_picking(&mut self, on: bool) {
+        let was = self.picking();
+        self.asked_until = on.then(|| Instant::now() + PICKING_FOR);
+        self.note_picking(was);
+    }
+
+    /// Someone is picking a color, so the screens show true ones.
+    fn picking(&self) -> bool {
+        self.layer_open || self.asked_until.is_some_and(|t| Instant::now() < t)
+    }
+
+    fn note_picking(&self, was: bool) {
+        if self.cfg.enabled && self.picking() != was {
+            log(if was {
                 "night light back after the color picker"
+            } else {
+                "night light paused while a color is picked"
             });
         }
     }
@@ -165,7 +191,7 @@ impl NightLight {
         self.cfg.enabled
             && self.available
             && !self.refused
-            && !self.picking
+            && !self.picking()
             && (self.target(unix_now()) - self.shown).abs() > 1e-4
     }
 
@@ -178,7 +204,7 @@ impl NightLight {
         let dt = self.last_step.elapsed().as_secs_f64().min(1.0);
         self.last_step = Instant::now();
         let target = self.target(unix_now());
-        if self.picking {
+        if self.picking() {
             // The picker shows true colors at once.
             self.shown = 0.0;
         } else {
@@ -231,7 +257,7 @@ impl NightLight {
             "The compositor can't set the screens' color".to_string()
         } else if self.refused {
             "Another program holds the screens' color".to_string()
-        } else if self.picking {
+        } else if self.picking() {
             "Paused while you pick a color".to_string()
         } else if off {
             let at = crate::log::clock_at(self.off_until.unwrap_or(now));
@@ -309,7 +335,8 @@ mod tests {
             shown: 0.0,
             sent: None,
             off_until: None,
-            picking: false,
+            layer_open: false,
+            asked_until: None,
             last_step: Instant::now(),
         }
     }
@@ -319,7 +346,7 @@ mod tests {
         let mut n = light();
         n.shown = 0.8;
         n.sent = Some(0.8);
-        n.picking = true;
+        n.ask_picking(true);
         assert_eq!(n.step(), Some(None), "the color is handed back");
         assert_eq!(n.step(), None, "and only once");
     }
@@ -350,7 +377,22 @@ mod tests {
         assert!(!n.moving());
         n.refused = false;
 
-        n.picking = true;
+        n.set_picking(true);
         assert!(!n.moving());
+    }
+
+    #[test]
+    fn a_picker_that_never_closes_is_forgotten() {
+        let mut n = light();
+        n.ask_picking(true);
+        // Hyprland's socket saying nothing is open doesn't end what a
+        // picker asked for.
+        n.set_picking(false);
+        assert!(n.picking());
+        n.asked_until = Some(Instant::now());
+        assert!(!n.picking());
+        n.ask_picking(true);
+        n.ask_picking(false);
+        assert!(!n.picking());
     }
 }

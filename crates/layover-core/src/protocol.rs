@@ -64,6 +64,24 @@ pub enum Request {
     Warm {
         on: bool,
     },
+    /// Darken the screens after `delay_ms`, the way `line.dark_with` says,
+    /// until the next input. The delay lets go of the key that asked.
+    Dark {
+        #[serde(default)]
+        delay_ms: u64,
+    },
+    /// Lock the session now.
+    Lock,
+    /// `layover-lock` (as `pid`) locked the session, or let go of it.
+    LockState {
+        locked: bool,
+        pid: u32,
+    },
+    /// Someone is picking a color off the screen: the night light steps
+    /// aside until `on: false`, or for two minutes if that never comes.
+    Picking {
+        on: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +135,21 @@ mod tests {
             serde_json::from_str::<Request>(r#"{"cmd":"warm","on":false}"#).unwrap(),
             Request::Warm { on: false }
         );
+        for (line, req) in [
+            (r#"{"cmd":"dark"}"#, Request::Dark { delay_ms: 0 }),
+            (r#"{"cmd":"dark","delay_ms":600}"#, Request::Dark { delay_ms: 600 }),
+            (r#"{"cmd":"lock"}"#, Request::Lock),
+            (
+                r#"{"cmd":"lockstate","locked":true,"pid":42}"#,
+                Request::LockState { locked: true, pid: 42 },
+            ),
+            (r#"{"cmd":"picking","on":true}"#, Request::Picking { on: true }),
+        ] {
+            assert_eq!(serde_json::from_str::<Request>(line).unwrap(), req);
+            let written = serde_json::to_string(&req).unwrap();
+            assert_eq!(serde_json::from_str::<Request>(&written).unwrap(), req);
+        }
+        assert!(serde_json::from_str::<Request>(r#"{"cmd":"lockstate","locked":true}"#).is_err());
     }
 
     #[test]

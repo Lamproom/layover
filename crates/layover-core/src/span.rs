@@ -45,6 +45,29 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
     Ok(Duration::from_secs(total))
 }
 
+/// Parse a short wait, for `layover dark --delay`: `"600ms"`, a bare `"0"`,
+/// or anything [`parse_duration`] takes, up to an hour.
+pub fn parse_delay(text: &str) -> Result<Duration, String> {
+    let s = text.trim();
+    let d = if s == "0" {
+        Duration::ZERO
+    } else if let Some(n) = s.strip_suffix("ms") {
+        if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("`{text}`: not a delay (try 600ms or 1s)"));
+        }
+        Duration::from_millis(n.parse().map_err(|_| format!("`{text}`: number too large"))?)
+    } else {
+        parse_duration(s)?
+    };
+    if d > MAX_DELAY {
+        return Err(format!("`{text}`: the longest delay is 1h"));
+    }
+    Ok(d)
+}
+
+/// The longest `layover dark --delay`.
+pub const MAX_DELAY: Duration = Duration::from_secs(3600);
+
 /// Write a duration the way the config spells it: `"1h30m"`, `"15m"`, `"20s"`.
 pub fn format_duration(d: Duration) -> String {
     let mut secs = d.as_secs();
@@ -164,6 +187,20 @@ mod tests {
         assert!(parse_duration("15d").is_err());
         assert!(parse_duration("m").is_err());
         assert!(parse_duration("").is_err());
+    }
+
+    #[test]
+    fn delays_take_milliseconds_and_zero() {
+        assert_eq!(parse_delay("600ms").unwrap(), Duration::from_millis(600));
+        assert_eq!(parse_delay("1s").unwrap(), Duration::from_secs(1));
+        assert_eq!(parse_delay("0").unwrap(), Duration::ZERO);
+        assert_eq!(parse_delay("0ms").unwrap(), Duration::ZERO);
+        assert_eq!(parse_delay("1m30s").unwrap(), Duration::from_secs(90));
+        for bad in
+            ["", "ms", "600", "-1s", "1.5s", "+5ms", "1s600ms", "2h", "9999999999999999999ms"]
+        {
+            assert!(parse_delay(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

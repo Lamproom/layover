@@ -64,6 +64,7 @@ pub fn failed(checks: &[Check]) -> bool {
 pub const IDLE: &str = "ext_idle_notifier_v1";
 pub const LAYER_SHELL: &str = "zwlr_layer_shell_v1";
 pub const OUTPUT_POWER: &str = "zwlr_output_power_manager_v1";
+pub const SESSION_LOCK: &str = "ext_session_lock_manager_v1";
 const GAMMA: &str = "zwlr_gamma_control_manager_v1";
 
 /// What the compositor's globals (`(interface, version)`) mean for this
@@ -116,6 +117,18 @@ pub fn compositor(globals: &[(String, u32)], cfg: &Config, hyprland: bool) -> Ve
             "missing and line.dark_command is empty: Layover can't turn the screens off",
         ),
         (None, true) => Check::info("wlr-output-power-management", "missing; the dark is off"),
+    });
+    let own = crate::session_lock::is_own(&cfg.line.lock_command);
+    out.push(match version(SESSION_LOCK) {
+        Some(v) => Check::ok(
+            "ext-session-lock-v1",
+            format!("version {v}: a lock screen can cover every screen"),
+        ),
+        None if own => Check::fail(
+            "ext-session-lock-v1",
+            "missing: layover-lock can't lock this compositor (set line.lock_command)",
+        ),
+        None => Check::info("ext-session-lock-v1", "missing; layover-lock can't run here"),
     });
     if cfg.line.dark_with == DarkWith::Black && dark {
         out.push(match version(GAMMA) {
@@ -181,6 +194,22 @@ pub fn lock(cfg: &Config, found: Option<PathBuf>, hyprlock: Option<PathBuf>) -> 
         (_, None) => {
             Check::fail("lock", format!("`{prog}` is not installed; the session can't lock"))
         }
+    }
+}
+
+/// Which PAM service `layover-lock` checks the password with, given which of
+/// `/etc/pam.d/layover` and `/etc/pam.d/login` exist.
+pub fn pam(layover: bool, login: bool) -> Check {
+    match (layover, login) {
+        (true, _) => Check::ok("PAM", "/etc/pam.d/layover checks the password"),
+        (false, true) => Check::info(
+            "PAM",
+            "no /etc/pam.d/layover, so layover-lock checks the password with /etc/pam.d/login",
+        ),
+        (false, false) => Check::fail(
+            "PAM",
+            "neither /etc/pam.d/layover nor /etc/pam.d/login: no password would unlock layover-lock",
+        ),
     }
 }
 
@@ -250,7 +279,13 @@ mod tests {
 
     #[test]
     fn a_full_compositor_passes() {
-        let g = globals(&[("wl_compositor", 6), (IDLE, 2), (LAYER_SHELL, 5), (OUTPUT_POWER, 1)]);
+        let g = globals(&[
+            ("wl_compositor", 6),
+            (IDLE, 2),
+            (LAYER_SHELL, 5),
+            (OUTPUT_POWER, 1),
+            (SESSION_LOCK, 1),
+        ]);
         let checks = compositor(&g, &Config::default(), true);
         assert!(!failed(&checks), "{checks:?}");
         assert!(checks[0].detail.contains("read from Hyprland"));
@@ -268,6 +303,11 @@ mod tests {
         assert_eq!(status(&checks, "ext-idle-notify-v1"), Status::Ok);
         assert!(checks[0].detail.contains("version 1 only"));
         assert_eq!(status(&checks, "wlr-layer-shell"), Status::Fail);
+
+        assert_eq!(status(&checks, "ext-session-lock-v1"), Status::Fail);
+        let other = Config::parse("[line]\nlock_command = [\"swaylock\"]").unwrap();
+        let checks = compositor(&globals(&[(IDLE, 2)]), &other, true);
+        assert_eq!(status(&checks, "ext-session-lock-v1"), Status::Info);
 
         // No output power: a dark command stands in, else the dark can't work.
         let g = globals(&[(IDLE, 2), (LAYER_SHELL, 4)]);
@@ -290,8 +330,18 @@ mod tests {
     }
 
     #[test]
+    fn a_password_can_always_be_checked() {
+        assert_eq!(pam(true, true).status, Status::Ok);
+        assert_eq!(pam(false, true).status, Status::Info);
+        assert_eq!(pam(false, false).status, Status::Fail);
+    }
+
+    #[test]
     fn the_lock_command() {
-        let cfg = Config::default();
+        let ours = lock(&Config::default(), None, None);
+        assert_eq!(ours.status, Status::Fail);
+        assert!(ours.detail.contains("layover-lock"));
+        let cfg = Config::parse("[line]\nlock_command = [\"hyprlock\"]").unwrap();
         let found = || Some(PathBuf::from("/usr/bin/hyprlock"));
         let conf = || Some(PathBuf::from("/home/me/.config/hypr/hyprlock.conf"));
         assert_eq!(lock(&cfg, found(), conf()).status, Status::Ok);

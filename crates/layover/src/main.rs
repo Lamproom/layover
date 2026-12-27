@@ -41,7 +41,7 @@ use layover_core::config_edit;
 use layover_core::lamp::Lamp;
 use layover_core::paths;
 use layover_core::protocol::{Reply, Request};
-use layover_core::span::parse_duration;
+use layover_core::span::{parse_delay, parse_duration};
 use layover_hacks::wear::{self, Budget};
 use layover_hacks::{HACKS, renderer::CareSettings};
 use std::io::{BufRead, BufReader, Write};
@@ -66,6 +66,10 @@ Usage:
                                  daemon isn't running)
   layover now                    start the saver now
   layover stop                   stop the saver
+  layover lock                   lock the session now (line.lock_command)
+  layover dark [--delay <duration>]
+                                 darken the screens now, until the next input; the delay
+                                 (\"600ms\", \"1s\") lets go of the key that asked
   layover hold <duration>        hold the saver, the lock and the dark (\"1h\", \"30m\");
                                  \"+15m\" or \"-15m\" lengthens or shortens a hold
   layover next [<id>]            start the next run with a hack, or skip the one up next
@@ -148,6 +152,8 @@ fn run(args: &[String]) -> Result<i32> {
             | "hold"
             | "next"
             | "warm"
+            | "lock"
+            | "dark"
             | "doctor"
     ) {
         return wayland_only(cmd);
@@ -208,6 +214,29 @@ fn run(args: &[String]) -> Result<i32> {
         "now" => print_reply(ask(&Request::Now)?),
         "stop" => print_reply(ask(&Request::Stop)?),
         "release" => print_reply(ask(&Request::Release)?),
+        #[cfg(target_os = "linux")]
+        "lock" => {
+            if connect().is_ok() {
+                ask(&Request::Lock)?;
+            } else {
+                let mut cmd = Config::load_or_salvage(&paths::config_file()).0.line.lock_command;
+                if cmd.is_empty() {
+                    cmd = vec![layover_core::session_lock::PROGRAM.into()];
+                }
+                locker::lock_now(&cmd)?;
+            }
+            Ok(0)
+        }
+        #[cfg(target_os = "linux")]
+        "dark" => {
+            let delay = dark_delay(rest)?;
+            if connect().is_ok() {
+                ask(&Request::Dark { delay_ms: delay.as_millis() as u64 })?;
+            } else {
+                dark_alone(delay)?;
+            }
+            Ok(0)
+        }
         "hold" => {
             let d = rest.first().ok_or_else(|| anyhow!("hold how long? e.g. `layover hold 1h`"))?;
             // `+15m` and `-15m` lengthen and shorten a hold (the lamp's wheel).
@@ -291,6 +320,7 @@ fn check_args(cmd: &str, rest: &[String]) -> Result<()> {
         "daemon" | "bar" | "status" | "now" | "stop" | "release" | "check" | "doctor" | "hacks" => {
             (0, &[])
         }
+        "lock" => (0, &[]),
         "toggle" | "show" | "menu" => (1, &["--center"]),
         "hold" | "next" | "warm" => (1, &[]),
         _ => return Ok(()),
@@ -302,6 +332,37 @@ fn check_args(cmd: &str, rest: &[String]) -> Result<()> {
         bail!("`layover {cmd}` doesn't take `{odd}` (`layover help` lists the commands)");
     }
     Ok(())
+}
+
+/// How long `layover dark` waits first.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn dark_delay(rest: &[String]) -> Result<Duration> {
+    let text = match rest {
+        [] => return Ok(Duration::ZERO),
+        [flag, d] if flag == "--delay" => d.as_str(),
+        [one] => one
+            .strip_prefix("--delay=")
+            .ok_or_else(|| anyhow!("usage: layover dark [--delay <duration>]"))?,
+        _ => bail!("usage: layover dark [--delay <duration>]"),
+    };
+    parse_delay(text).map_err(|e| anyhow!(e))
+}
+
+/// `layover dark` without a daemon: turn the outputs off and leave.
+#[cfg(target_os = "linux")]
+fn dark_alone(delay: Duration) -> Result<()> {
+    use layover_core::config::DarkWith;
+    let (cfg, _) = Config::load_or_salvage(&paths::config_file());
+    // A black dark lasts only while the program that shows it runs, and
+    // "black" is set for a monitor that must not lose its link in standby.
+    if cfg.line.dark_with == DarkWith::Black {
+        bail!(
+            "line.dark_with is \"black\", which needs the daemon (`layover daemon` starts it); \
+             turning the screens off instead could drop the monitor's link"
+        );
+    }
+    std::thread::sleep(delay);
+    wayland::power_off()
 }
 
 /// What Windows asks of a screensaver, if this is it: `/s` shows the
@@ -808,6 +869,19 @@ mod tests {
         assert!(check_args("hold", &args(&["-15m"])).is_ok());
         assert!(check_args("hold", &args(&["1h", "2h"])).is_err());
         assert!(check_args("wear", &args(&["starfield", "--minutes", "1"])).is_ok());
+    }
+
+    #[test]
+    fn dark_takes_a_delay_and_nothing_else() {
+        let parse =
+            |a: &[&str]| dark_delay(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>()).ok();
+        assert_eq!(parse(&[]), Some(Duration::ZERO));
+        assert_eq!(parse(&["--delay", "600ms"]), Some(Duration::from_millis(600)));
+        assert_eq!(parse(&["--delay=1s"]), Some(Duration::from_secs(1)));
+        assert_eq!(parse(&["--delay", "0"]), Some(Duration::ZERO));
+        for bad in [&["--delay"][..], &["600ms"], &["--delay", "600"], &["--delay", "1s", "2s"]] {
+            assert_eq!(parse(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

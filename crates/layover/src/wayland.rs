@@ -35,8 +35,8 @@ pub const PROBE_SECS: u64 = 10;
 /// The idle probe's notification.
 pub struct Probe;
 
-/// For a daemon that starts in the dark: the first input, however soon. The
-/// other notifications only resume once they have fired, and none has yet.
+/// For a daemon that starts in the dark, and for a dark by hand: the first
+/// input, however soon. The other notifications only resume once they have fired, and none has yet.
 pub struct Wake;
 
 pub struct WlState {
@@ -109,9 +109,19 @@ pub struct Screens {
     warm: Option<[f64; 3]>,
     /// The dark shows black, over the night light's color.
     black: bool,
+    notifier: ext_idle_notifier_v1::ExtIdleNotifierV1,
+    seat: wl_seat::WlSeat,
 }
 
 impl Screens {
+    /// Hear the next input as [`Msg::Resumed`], however short the idle before
+    /// it. For a dark that didn't come from the idle line, whose own
+    /// notifications haven't fired.
+    pub fn listen_for_wake(&self) {
+        wake(&self.notifier, &self.seat, &self.qh);
+        let _ = self.conn.flush();
+    }
+
     /// Turn every output off or on. False when the compositor has no output
     /// power management.
     pub fn set(&mut self, on: bool) -> bool {
@@ -237,6 +247,75 @@ fn ramp_fd(ramp: &[u16]) -> Option<std::os::fd::OwnedFd> {
     Some(file.into())
 }
 
+/// The first input after [`WAKE_MS`] without any. It counts input alone where
+/// it can: under a window that keeps the screen on, the other kind never
+/// goes idle, and so never wakes.
+fn wake(
+    notifier: &ext_idle_notifier_v1::ExtIdleNotifierV1,
+    seat: &wl_seat::WlSeat,
+    qh: &QueueHandle<WlState>,
+) {
+    if notifier.version() >= 2 {
+        notifier.get_input_idle_notification(WAKE_MS, seat, qh, Wake);
+    } else {
+        notifier.get_idle_notification(WAKE_MS, seat, qh, Wake);
+    }
+}
+
+/// Turn every output off once and leave it so, for `layover dark` without a
+/// daemon. The compositor decides what turns them on again.
+pub fn power_off() -> Result<()> {
+    let conn =
+        Connection::connect_to_env().context("no Wayland display (is WAYLAND_DISPLAY set?)")?;
+    let (globals, mut queue) =
+        registry_queue_init::<OneShot>(&conn).context("reading Wayland globals")?;
+    let qh = queue.handle();
+    let manager: zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1 =
+        globals.bind(&qh, 1..=1, ()).map_err(|_| {
+            anyhow!("the compositor has no wlr-output-power-management, so nothing can turn the screens off")
+        })?;
+    let mut state = OneShot { refused: false };
+    for g in globals.contents().clone_list() {
+        if g.interface == wl_output::WlOutput::interface().name {
+            let o: wl_output::WlOutput = globals.registry().bind(g.name, g.version.min(4), &qh, ());
+            manager.get_output_power(&o, &qh, ()).set_mode(zwlr_output_power_v1::Mode::Off);
+        }
+    }
+    queue.roundtrip(&mut state).context("talking to the compositor")?;
+    anyhow::ensure!(!state.refused, "the compositor refused to turn a screen off");
+    Ok(())
+}
+
+/// [`power_off`]'s side of the connection.
+struct OneShot {
+    refused: bool,
+}
+
+impl Dispatch<zwlr_output_power_v1::ZwlrOutputPowerV1, ()> for OneShot {
+    fn event(
+        state: &mut Self,
+        _: &zwlr_output_power_v1::ZwlrOutputPowerV1,
+        event: zwlr_output_power_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.refused |= matches!(event, zwlr_output_power_v1::Event::Failed);
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for OneShot {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
 pub fn start(cfg: &Config, tx: Sender<Msg>) -> Result<(Screens, Offer)> {
     let conn =
         Connection::connect_to_env().context("no Wayland display (is WAYLAND_DISPLAY set?)")?;
@@ -303,11 +382,7 @@ pub fn start(cfg: &Config, tx: Sender<Msg>) -> Result<(Screens, Offer)> {
         notifier.get_idle_notification(probe, &seat, &qh, Probe);
     }
     if all_off {
-        if input_idle {
-            notifier.get_input_idle_notification(WAKE_MS, &seat, &qh, Wake);
-        } else {
-            notifier.get_idle_notification(WAKE_MS, &seat, &qh, Wake);
-        }
+        wake(&notifier, &seat, &qh);
     }
     conn.flush().context("talking to the compositor")?;
 
@@ -336,6 +411,8 @@ pub fn start(cfg: &Config, tx: Sender<Msg>) -> Result<(Screens, Offer)> {
         gamma,
         warm: None,
         black: false,
+        notifier,
+        seat,
     };
     Ok((screens, offer))
 }
@@ -509,15 +586,20 @@ impl Dispatch<zwlr_gamma_control_v1::ZwlrGammaControlV1, u32> for WlState {
 }
 
 macro_rules! ignore_events {
-    ($($t:ty),*) => {$(
-        impl Dispatch<$t, ()> for WlState {
+    ($state:ty: $($t:ty),*) => {$(
+        impl Dispatch<$t, ()> for $state {
             fn event(_: &mut Self, _: &$t, _: <$t as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
         }
     )*};
 }
 
 ignore_events!(
-    wl_seat::WlSeat,
+    OneShot: wl_output::WlOutput,
+    zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1
+);
+
+ignore_events!(
+    WlState: wl_seat::WlSeat,
     wl_output::WlOutput,
     ext_idle_notifier_v1::ExtIdleNotifierV1,
     zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1,

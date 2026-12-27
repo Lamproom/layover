@@ -49,14 +49,22 @@ Three stations and a lock, measured from the last input:
 | Station | Default | What happens |
 | --- | --- | --- |
 | Saver | `15m` | A hack starts on every output. Any input dismisses it. |
-| Lock | `dark` | The lock command runs (hyprlock until Layover's own lock), and counts once the lock is up. |
+| Lock | `dark` | The lock command runs (`layover-lock` as shipped), and counts once the lock is up. |
 | Dark | `1h` | Every output's power goes off, or with `line.dark_with = "black"` every output shows black. |
 
 `line.saver` and `line.dark` take a duration of at least `1m`, or `"off"`.
 `line.lock` takes a duration, `"dark"` (lock as the screens go off) or
 `"off"`. While a lock client is running and the screens are on,
-they go dark after `line.locked_dark` (default `1m`) idle: hyprlock's
-screenshot and clock sit still.
+they go dark after `line.locked_dark` (default `1m`) idle: most
+lock screens sit still, and even `layover-lock`'s moves only once a minute.
+
+`layover dark` darkens now, as `line.dark_with` says, and the next input
+brings the screens back. `--delay` (up to an hour) waits first; input before
+then cancels it, but letting go of the shortcut's own keys doesn't. It is not
+the Lock station: nothing locks until `line.lock` says so, counted from the
+last input as always. Without a daemon it turns the outputs off itself, and
+refuses when `dark_with` is `"black"`, since that black lasts only while the
+daemon runs and a standby is what `"black"` is set to avoid.
 
 Idle comes from `ext-idle-notify-v1`. Version 2's
 `get_input_idle_notification` ignores idle inhibitors, so Layover reads them
@@ -101,14 +109,17 @@ never gets its standby pixel refresh.
 
 The lock command is a child the daemon watches. Asking for the lock is not
 being locked: the model counts the session as locked, and stops the saver
-under it, only once the lock is up. Hyprland says so (`j/locked`); elsewhere
-a program still running after 2 seconds counts. One that ends early, or runs
-for 10 seconds without locking, has failed. While nobody is at the desk a
+under it, only once the lock is up. `layover-lock` says so itself (below); for any other
+locker Hyprland does (`j/locked`), and elsewhere a program still running after
+2 seconds counts. One that ends early, or runs without locking for 10 seconds
+(5 for `layover-lock`), has failed. While nobody is at the desk a
 failed lock is tried again after 5, 15, 30 and then every 60 seconds; the
 saver stays up meanwhile, the history says it failed, and the lamp shows
 `lamp.lock` (red, shipped) until a lock works. A lock that crashes later is started again the same
 way. `line.lock_command`'s program may be a name, a path or `~/...`, and
-`doctor` looks for it exactly as the daemon does.
+`doctor` looks for it exactly as the daemon does. `layover-lock` is looked for
+next to the running `layover` first, then on `PATH`. `layover lock` runs the
+lock command now, through the daemon when there is one.
 
 logind (the system bus) also asks for the lock: `loginctl lock-session`
 (the session's `Lock` signal; not used when the lock command is itself
@@ -116,6 +127,42 @@ logind (the system bus) also asks for the lock: `loginctl lock-session`
 `true`, unused while `line.lock` is `"off"`). A delay inhibitor holds the
 sleep until the lock is up, 4 seconds at most. Without logind the daemon says
 so once.
+
+#### layover-lock
+
+The shipped locker is a program of its own, so a crash in the daemon, a hack or
+a GPU driver can't take the lock with it. It locks through
+`ext-session-lock-v1`: the compositor hides everything else, and if the locker
+dies the session stays locked. Rules it keeps:
+
+- **Only a yes from PAM unlocks.** That is the one path to
+  `unlock_and_destroy`. Every other way out leaves the session locked, and the
+  daemon starts a new locker over it.
+- **No GPU.** Pictures are drawn on the CPU into `wl_shm` buffers. It opens no
+  Vulkan, EGL or GTK, so a wedged driver can't stop it.
+- **It keeps rule one.** Black, with a dim clock, date and password field that
+  move together to a new place every minute.
+- **Every output is covered**, ones that appear while locked included.
+
+PAM runs on a thread of its own with the service `layover`
+(`packaging/pam/layover`, installed as `/etc/pam.d/layover`), or `login` when
+that file is missing. With neither, no password could ever unlock, so it
+refuses to lock and says why. Enter on an empty field asks PAM nothing. The
+password sits in one fixed buffer that is wiped after each try, and the process
+is not dumpable. The text the keyboard library hands over on the way there is
+wiped only in the copy `layover-lock` receives.
+
+It holds an flock on `$XDG_RUNTIME_DIR/layover/lock.pid` while it runs. The
+file holds its pid, and a second line, `locked`, once the compositor has
+confirmed the lock. Both must be true to count as locked: a locker that is
+starting or stuck holds the file without having locked anything. Readers take
+a shared lock, so two of them never mistake each other for a locker. A second
+`layover-lock` finds the first one locked and exits 0.
+
+The daemon passes it the write end of a pipe (`LAYOVER_LOCK_STATUS_FD`) and it
+writes one line there when the lock is up. It also tells the daemon over the
+socket (`lockstate`), which is how one started by hand is noticed, and tells
+logind (`SetLockedHint`). Neither has to answer for the lock to hold.
 
 ### When something fails
 
@@ -442,7 +489,9 @@ and Back on. `layover warm off|on` does the same, and the hold survives a
 daemon restart (`warm-off` in the state directory). While Lineside's color
 picker is open (its `lineside-picker` layer, seen on Hyprland's event socket)
 the color is handed back at once so you pick by true colors, and it returns
-over two seconds when the picker closes. A click, a daemon started at night
+over two seconds when the picker closes. A picker can also ask for this over
+the socket (`picking`), which works on any compositor; one that never says it
+has finished is forgotten after two minutes. A click, a daemon started at night
 and the picker closing all move at that same pace.
 
 ## Config
@@ -477,6 +526,8 @@ defaults.
 - `layover saver`: the overlay surfaces and the renderer. The daemon starts it
   and stops it with SIGTERM; it also exits on its own on any key, button or
   pointer movement past a few pixels.
+- `layover-lock`: the lock screen ([layover-lock](#layover-lock)). It outlives a
+  daemon restart. On Windows and macOS it only answers `--version`.
 - `layover bar`: the waybar module, one JSON line per lamp change. Waybar
   reads a custom module's tooltip as Pango markup, so `bar` escapes it and
   sets the first line (the state and why) in bold.
@@ -489,7 +540,8 @@ defaults.
   `status` request) and `layover.service`, the compositor's `ext_idle_notifier_v1`, `zwlr_layer_shell_v1` and
   `zwlr_output_power_manager_v1` (or `line.dark_command`), `zwlr_gamma_control_manager_v1` when the night light is on, a Vulkan adapter,
   `pactl`, Hyprland's socket when `holds.inhibitors` is on, the lock and dark
-  commands (and hyprlock's config, without which it can't lock), logind, the feeds, the waybar module, `layover-board` and GTK 4 with
+  commands (for `layover-lock`, also the compositor's `ext_session_lock_manager_v1` and its PAM service; for hyprlock,
+  its config, without which it can't lock), logind, the feeds, the waybar module, `layover-board` and GTK 4 with
   gtk4-layer-shell. It changes nothing and exits 1 when a check fails.
 - The feeds: each tool's `bar` command, a child of the daemon (the line).
 - `layover-board`: the drawer. The daemon starts it, from next to its own
@@ -512,6 +564,7 @@ defaults.
 | `layover-core` | Config, durations, holds, the line's lamp readings, the state machine and its history, the lamp, the drawer's snapshot, the socket protocol, the waybar reader and the wear cache. No Wayland, no GPU, no UI. |
 | `layover-hacks` | The renderer, the hacks, the Departure Board's font and cells, the rotation schedule and the wear test. |
 | `layover` | The daemon, the saver, the CLI and the waybar module. |
+| `layover-lock` | The lock screen: `ext-session-lock-v1`, PAM, and Cairo and Pango on the CPU. |
 | `layover-board` | The drawer: GTK4 on `gtk4-layer-shell`, overlay layer, namespace `layover`, holds the keyboard while open (`bar_anchor::outside`). |
 
 ### Socket protocol
@@ -529,7 +582,11 @@ until the connection closes), `{"cmd":"extend","secs":N}` (lengthen
 your hold by `N` seconds, or shorten it with a negative `N`; one that reaches
 zero is released), `{"cmd":"next","hack":ID}` (`hack` absent skips) and
 `{"cmd":"warm","on":B}` (the night light: `false` turns it off until
-morning, `true` back on). Replies
+morning, `true` back on), `{"cmd":"lock"}` (lock now),
+`{"cmd":"dark","delay_ms":N}` (darken after `N` milliseconds, an hour at
+most), `{"cmd":"picking","on":B}` (a color picker is open: hand the true
+colors back) and `{"cmd":"lockstate","locked":B,"pid":P}` (from
+`layover-lock`; refused when `P` isn't one). Replies
 are a lamp `{"text","alt","class","tooltip"}` or `{"error"}`.
 
 `line` keeps the connection open for the saver and sends
