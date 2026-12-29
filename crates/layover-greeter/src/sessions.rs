@@ -12,10 +12,8 @@ pub fn discover(default_label: &str) -> (Vec<SessionChoice>, usize) {
     let mut list = Vec::new();
 
     // 1. Primary Lamproom (Niri) session.
-    let primary_exec = if Path::new("/usr/local/bin/lamproom-session").is_file() {
-        vec!["/usr/local/bin/lamproom-session".into()]
-    } else if Path::new("/usr/bin/lamproom-session").is_file() {
-        vec!["/usr/bin/lamproom-session".into()]
+    let primary_exec = if Path::new("/usr/bin/lamproom-session").is_file() {
+        vec!["/usr/bin/lamproom-session".into(), "start".into()]
     } else {
         vec!["/usr/bin/niri-session".into()]
     };
@@ -23,8 +21,8 @@ pub fn discover(default_label: &str) -> (Vec<SessionChoice>, usize) {
         id: "lamproom-niri".into(),
         name: "Lamproom (Niri)".into(),
         badge: "DEFAULT".into(),
-        detail: format!("{} · Wayland desktop", primary_exec[0]),
-        exec: primary_exec,
+        detail: format!("{} · Wayland desktop", primary_exec.join(" ")),
+        exec: primary_exec.clone(),
         env: vec![("LAMPROOM_SESSION".into(), "1".into())],
         is_recovery: false,
     });
@@ -60,7 +58,7 @@ pub fn discover(default_label: &str) -> (Vec<SessionChoice>, usize) {
 
     // 4. Other installed Wayland sessions (e.g., future custom Lamproom compositor).
     for entry in scan_desktop_dir(Path::new("/usr/share/wayland-sessions")) {
-        if entry.id == "lamproom-niri" || entry.id == "niri" {
+        if entry.id == "lamproom-niri" || entry.id == "niri" || entry.exec == primary_exec {
             continue;
         }
         if !list.iter().any(|s| s.name == entry.name) {

@@ -1,6 +1,0 @@
-[Desktop Entry]
-Name=Lamproom (Niri)
-Comment=Lamproom desktop environment on Niri
-Exec=/usr/bin/lamproom-session
-Type=Application
-DesktopNames=niri
