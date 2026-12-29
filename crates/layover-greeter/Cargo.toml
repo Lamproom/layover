@@ -1,0 +1,33 @@
+[package]
+name = "layover-greeter"
+description = "Layover's Wayland login greeter for greetd: identical Signal-Box UI to layover-lock plus session and Arch recovery picker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "layover-greeter"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+layover-core = { path = "../layover-core" }
+layover-ui = { path = "../layover-ui" }
+layover-hacks = { path = "../layover-hacks" }
+bar-anchor.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+libc.workspace = true
+zeroize = "1"
+wgpu = { version = "30", default-features = false, features = ["vulkan", "wgsl", "std"] }
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "xkbcommon"] }
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+raw-window-handle = "0.6"
+zbus = { version = "6", default-features = false, features = ["default-rt"] }

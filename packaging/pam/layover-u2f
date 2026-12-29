@@ -1,0 +1,6 @@
+#%PAM-1.0
+# Optional dedicated touch-only PAM service for `layover-lock` [F2].
+# Install to /etc/pam.d/layover-u2f only after enrolling ~/.config/Yubico/u2f_keys.
+# Because pam_faillock and pam_unix are absent here, cancelling a touch prompt
+# never increments the account failure tally.
+auth       required     pam_u2f.so cue

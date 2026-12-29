@@ -1,0 +1,31 @@
+// Locked-down Niri configuration for layover-greeter (run by greetd as user `greeter`).
+// Zero user keybinds, no XWayland, no screen-share portal, no autostart apps.
+
+prefer-no-csd
+
+hotkey-overlay {
+    skip-at-startup
+}
+
+environment {
+    CLUTTER_BACKEND "wayland"
+    GDK_BACKEND "wayland"
+    QT_QPA_PLATFORM "wayland"
+}
+
+input {
+    keyboard {
+        numlock
+        repeat-delay 300
+        repeat-rate 50
+    }
+}
+
+layout {
+    background-color "#080b12"
+    focus-ring { off; }
+    border { off; }
+}
+
+// Empty binds: pre-login greeter owns keyboard exclusively and exposes no shell spawns.
+binds {}
