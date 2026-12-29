@@ -6,6 +6,7 @@ pub mod config;
 pub mod config_edit;
 pub mod doctor;
 pub mod feeds;
+pub mod greeter;
 pub mod holds;
 pub mod lamp;
 pub mod paths;

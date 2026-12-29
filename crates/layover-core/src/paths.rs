@@ -50,6 +50,19 @@ pub fn cache_dir() -> PathBuf {
         .unwrap_or_else(|| home().join(".cache/layover"))
 }
 
+/// `$LAYOVER_GREETER_DIR`, else `/var/lib/lamproom/greeter`.
+pub fn greeter_dir() -> PathBuf {
+    env_dir("LAYOVER_GREETER_DIR").unwrap_or_else(|| PathBuf::from("/var/lib/lamproom/greeter"))
+}
+
+/// Daypress's latest rendered desktop PNG (`$XDG_CACHE_HOME/daypress/current.png`).
+pub fn daypress_current_png() -> PathBuf {
+    env_dir("XDG_CACHE_HOME")
+        .unwrap_or_else(|| home().join(".cache"))
+        .join("daypress")
+        .join("current.png")
+}
+
 /// The drawer's thumbnails, written by `layover thumbs`.
 pub fn thumbs_dir() -> PathBuf {
     cache_dir().join("thumbs")

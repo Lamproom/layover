@@ -1,0 +1,29 @@
+[package]
+name = "layover-ui"
+description = "Shared CPU-rendered Signal-Box auth UI, zeroizing prompt, theme loader, telemetry rail, and power guard for layover-lock and layover-greeter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+layover-core = { path = "../layover-core" }
+bar-anchor.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cairo-rs = "0.22"
+pango = "0.22"
+pangocairo = "0.22"
+png = "0.18"
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["xkbcommon"] }
+zbus = { version = "6", default-features = false, features = ["default-rt"] }

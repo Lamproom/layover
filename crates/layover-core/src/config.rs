@@ -20,11 +20,79 @@ pub struct Config {
     pub care: Care,
     pub power: Power,
     pub saver: Saver,
+    pub lock: LockConfig,
+    pub greeter: GreeterConfig,
     pub lamp: LampLevels,
     pub bar: Bar,
     pub drawer: Drawer,
     pub theme: Theme,
     pub warm: crate::warm::Warm,
+}
+
+/// Appearance and behavior of `layover-lock`. Mirrors `layover-greeter`
+/// visually except that session recovery is pre-login only.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LockConfig {
+    /// Backdrop behind the Signal-Box card: `"hack"`, `"daypress"` or `"black"`.
+    pub backdrop: crate::greeter::BackdropMode,
+    /// Hack id used when `backdrop = "hack"`.
+    pub hack: String,
+    /// Idle delay before hiding the auth card and dimming to the drifting clock.
+    pub idle_dim: Span,
+    /// Expose Suspend / Reboot / UEFI / Shut Down inside the lock screen drawer.
+    pub allow_power: bool,
+    /// Show the privacy-safe top Signal Rail (NET, temp, disk, Yard pip).
+    pub show_rail: bool,
+    /// Show the `[F2] Touch Key` trigger and allow touch-only `pam_u2f` attempts.
+    pub yubikey: bool,
+}
+
+impl Default for LockConfig {
+    fn default() -> Self {
+        Self {
+            backdrop: crate::greeter::BackdropMode::Hack,
+            hack: "night-mail".into(),
+            idle_dim: Span::secs(45),
+            allow_power: true,
+            show_rail: true,
+            yubikey: true,
+        }
+    }
+}
+
+/// Pre-login `layover-greeter` preferences synced into `/var/lib/lamproom/greeter/`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GreeterConfig {
+    /// Backdrop behind the Signal-Box card: `"hack"`, `"daypress"` or `"black"`.
+    pub backdrop: crate::greeter::BackdropMode,
+    /// Hack id used when `backdrop = "hack"`.
+    pub hack: String,
+    /// Idle delay before hiding the auth card and dimming to the drifting clock.
+    pub idle_dim: Span,
+    /// Idle delay before darkening the outputs (`line.dark_with`).
+    pub idle_dark: Span,
+    /// Show the privacy-safe top Signal Rail (NET, temp, disk, Yard pip).
+    pub show_rail: bool,
+    /// Preferred pre-selected username (empty selects last user or first human UID).
+    pub default_user: String,
+    /// Preferred pre-selected session label.
+    pub default_session: String,
+}
+
+impl Default for GreeterConfig {
+    fn default() -> Self {
+        Self {
+            backdrop: crate::greeter::BackdropMode::Hack,
+            hack: "night-mail".into(),
+            idle_dim: Span::mins(2),
+            idle_dark: Span::mins(10),
+            show_rail: true,
+            default_user: String::new(),
+            default_session: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -706,6 +774,27 @@ impl Config {
         }
         if !(0.0..=64.0).contains(&d.gap) {
             bail!("drawer.gap is {}; it must be between 0 and 64", d.gap);
+        }
+        if let Span::After(d) = self.lock.idle_dim
+            && d < Duration::from_secs(10)
+        {
+            bail!("lock.idle_dim is {}; the shortest is 10s (or \"off\")", self.lock.idle_dim);
+        }
+        if let Span::After(d) = self.greeter.idle_dim
+            && d < Duration::from_secs(15)
+        {
+            bail!(
+                "greeter.idle_dim is {}; the shortest is 15s (or \"off\")",
+                self.greeter.idle_dim
+            );
+        }
+        if let Span::After(d) = self.greeter.idle_dark
+            && d < ONE_MINUTE
+        {
+            bail!(
+                "greeter.idle_dark is {}; the shortest is 1m (or \"off\")",
+                self.greeter.idle_dark
+            );
         }
         self.warm.validate()?;
         let im = &self.saver.immich;
