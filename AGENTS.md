@@ -20,9 +20,19 @@ the care pass, the wear test or a default.
   (`saver.rs`: overlay surfaces through smithay-client-toolkit), the CLI and
   the waybar module.
 - `layover-lock`: the lock screen, a program of its own. No GPU, no GTK, no
-  `unwrap` outside tests, and only `PAM_SUCCESS` may unlock. Never test it on
+  `unwrap` outside tests, and only `PAM_SUCCESS` may unlock. Uses shared
+  `layover-ui` to match `layover-greeter` visually (minus the session picker),
+  with optional fault-isolated `layover backdrop` child frames. Never test it on
   the desk you work on or with real PAM: a nested compositor and a stand-in
   `libpam` keep a mistake from locking you out.
+- `layover-ui`: shared CPU-only Cairo/Pango auth card, zeroizing password
+  buffer, key mapping, suite theme loader, privacy-safe `/sys` Signal Rail, and
+  `logind` power guard used by both `layover-lock` and `layover-greeter`.
+- `layover-greeter`: the `greetd` Wayland login greeter (`wlr-layer-shell`,
+  `Layer::Background` wgpu hacks with CPU/black fallback, `Layer::Top` Cairo
+  `layover-ui`, Session & Arch Recovery picker, and `dark_with = "black"`).
+  Reads only `/var/lib/lamproom/greeter/`, populated atomically by
+  `layover sync-greeter` and the daemon.
 - `bar-anchor` is no longer in this repo: it's the shared
   [bar-anchor](https://github.com/Lamproom/bar-anchor) crate, pinned by tag in the root `Cargo.toml`.
   Change it there and move the tag; its `Anchor` JSON must stay

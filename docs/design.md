@@ -756,3 +756,31 @@ but `off`: waybar hides a custom module whose text is empty. Beside it, the
 lamp counts the minutes left on a hold you started ("42m"), and in the last
 five minutes before the saver the minutes until it starts ("2m"), so the
 saver never takes you by surprise.
+
+## Unified UI: `layover-ui`, `layover-lock` and `layover-greeter`
+
+`layover-lock` and `layover-greeter` share `crates/layover-ui` (zero GPU, zero
+GTK, `#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]`)
+so both screens render identically: frosted Signal-Box card, suite theme sync
+from `bar-anchor`, clock/date, `[F2]` YubiKey touch pulse, checking progress
+bar, wrong-password shake with `CAPS LOCK` badge, `pam_faillock` countdown,
+privacy-safe top Signal Rail, Switchyard-guarded Power drawer, and coprime
+47m x 43m minute drift in the dimmed OLED idle state.
+
+- **`layover-lock`** keeps `ext-session-lock-v1`, direct `libpam`, `lock.pid`
+  flock, `LAYOVER_LOCK_STATUS_FD`, and logind `SetLockedHint`. When
+  `lock.backdrop = "hack"`, it spawns `layover backdrop` as a separate child
+  streaming bounded BGRX frames over stdout so a GPU hang never takes down the
+  locker.
+- **`layover-greeter`** runs under `greetd` inside a locked-down Wayland
+  compositor (`niri -c /etc/greetd/niri-greeter.kdl -- /usr/bin/layover-greeter`)
+  using standard protocols only (`zwlr_layer_shell_v1`,
+  `zwlr_gamma_control_manager_v1`, `zwlr_output_power_manager_v1`), zero
+  compositor-specific IPC, `Layer::Background` `layover-hacks` with automatic
+  CPU/black fallback, and the pre-login Session & Arch Recovery picker
+  (`Lamproom (Niri)`, `Safe Shell (TTY)`, `Minimal Recovery`).
+- **`/var/lib/lamproom/greeter/`** holds the one-way state drop written
+  atomically (`0640`) by `layover sync-greeter` and the daemon: `theme.json`,
+  `greeter.toml`, OLED-dimmed `plate.png`, and sanitized count/enum-only
+  `signal-rail.json`. Readers use `O_NOFOLLOW` and bounded caps so `greeter`
+  never touches `$HOME`.

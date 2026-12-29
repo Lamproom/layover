@@ -270,10 +270,15 @@ auth sufficient pam_u2f.so
 ```
 
 `sufficient` lets the key alone unlock; `required` asks for the key and your
-password. Keep a root shell open while you try it. Enter on an empty field does
-nothing, so to use the key alone type any one character, press Enter and touch
-the key when it blinks. If you don't touch it, that character is tried as
-your password and counts as a wrong one.
+password. Keep a root shell open while you try it. When `pam_u2f.so` is
+installed and enabled in `/etc/pam.d/layover` (or in a dedicated
+`/etc/pam.d/layover-u2f` service containing only `auth required pam_u2f.so cue`,
+which avoids touching `pam_faillock` on cancel), `layover-lock` shows
+`[F2] Key` in the password well. `layover-greeter` checks `/etc/pam.d/greetd`
+for an active `pam_u2f.so` line to toggle `[F2] Key`. Both trigger touch
+directly without typing a dummy character, share the same Signal-Box UI
+(`layover-ui`), live or Daypress backdrop, and burn-in drift, dimming down to a
+drifting clock on dark ground after idle.
 
 ## The lamp
 
@@ -463,6 +468,10 @@ favorites = false
 ```
 
 Without either source they sit out of the rotation.
+
+- `layover-lock` and `layover-greeter` share `crates/layover-ui` (identical frosted Signal-Box card, YubiKey touch pulse, shake/Caps-Lock feedback, `pam_faillock` countdown, Signal Rail, Switchyard-guarded Power drawer, and 47m x 43m OLED drift); `layover-greeter` adds the pre-login Session & Arch Recovery picker (`Lamproom (Niri)`, `Safe Shell (TTY)`, `Minimal Recovery`) and `greetd` IPC.
+- `layover sync-greeter` atomically writes `theme.json`, `greeter.toml`, OLED-dimmed `plate.png`, and sanitized count-only `signal-rail.json` to `/var/lib/lamproom/greeter/`.
+- `layover backdrop` runs a fault-isolated headless `layover-hacks` child streaming BGRX frames so `layover-lock` stays zero-GPU in-process.
 
 ## Config
 
