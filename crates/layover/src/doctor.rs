@@ -333,6 +333,61 @@ pub fn checks() -> Vec<Check> {
         Some(p) => Check::ok("drawer", tilde(&p)),
         None => Check::info("drawer", "layover-board is not next to layover; it must be on PATH"),
     });
+    out.extend(greeter_checks());
     out.extend(doctor::libraries());
+    out
+}
+
+fn greeter_checks() -> Vec<Check> {
+    let mut out = Vec::new();
+    let greeter_bin = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("layover-greeter")))
+        .filter(|p| p.exists())
+        .or_else(|| crate::feeds::resolve("layover-greeter"));
+    out.push(match greeter_bin {
+        Some(p) => Check::ok("greeter", tilde(&p)),
+        None => Check::info("greeter", "layover-greeter is not installed"),
+    });
+    let drop_dir = paths::greeter_dir();
+    if drop_dir.is_dir() {
+        if !crate::greeter_sync::dir_writable(&drop_dir) {
+            out.push(Check::fail(
+                "greeter drop",
+                format!(
+                    "{} is not writable by this user (check ownership and /etc/tmpfiles.d/lamproom-greeter.conf)",
+                    drop_dir.display()
+                ),
+            ));
+        } else {
+            let have: Vec<&str> = ["theme.json", "greeter.toml", "signal-rail.json"]
+                .into_iter()
+                .filter(|f| drop_dir.join(f).is_file())
+                .collect();
+            out.push(if have.len() == 3 {
+                Check::ok("greeter drop", format!("{} ({})", drop_dir.display(), have.join(", ")))
+            } else {
+                Check::info(
+                    "greeter drop",
+                    format!("{} missing files (run `layover sync-greeter`)", drop_dir.display()),
+                )
+            });
+        }
+    } else {
+        out.push(Check::info("greeter drop", format!("{} not created yet", drop_dir.display())));
+    }
+    let enabled = std::process::Command::new("systemctl")
+        .args(["is-enabled", "greetd.service"])
+        .output()
+        .ok()
+        .and_then(|o| {
+            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            (!s.is_empty()).then_some(s)
+        });
+    out.push(match enabled.as_deref() {
+        Some("enabled") => Check::ok("greetd", "enabled"),
+        Some(other) => Check::info("greetd", other),
+        None => Check::info("greetd", "not installed"),
+    });
     out
 }

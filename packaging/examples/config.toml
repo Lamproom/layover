@@ -223,6 +223,51 @@ albums = []
 # When true, show only favorite photos (combined with `people` and `albums`).
 favorites = false
 
+[lock]
+# Backdrop behind the Signal-Box card: "hack", "daypress" or "black".
+# In `layover-lock`, "hack" runs in a fault-isolated child process so a GPU
+# hang cannot crash the lock screen.
+backdrop = "hack"
+
+# Hack id drawn when backdrop = "hack".
+hack = "night-mail"
+
+# Idle time on the active lock screen before hiding the card and dimming to
+# the drifting clock. Shortest is "10s", or "off".
+idle_dim = "45s"
+
+# Expose Suspend, Reboot, UEFI Setup and Shut Down inside the lock drawer
+# (with double-press confirmation and Switchyard active-job warnings).
+allow_power = true
+
+# Show the privacy-safe top Signal Rail (network speed, temp, disk %, Yard).
+show_rail = true
+
+# Show the [F2] Touch Key trigger for touch-only pam_u2f authentication.
+yubikey = true
+
+[greeter]
+# Pre-login greeter preferences synced into /var/lib/lamproom/greeter/ so
+# `layover-greeter` mirrors your desk without reading $HOME.
+backdrop = "hack"
+hack = "night-mail"
+
+# Idle time before hiding the auth card and dimming to the drifting clock.
+# Shortest is "15s", or "off".
+idle_dim = "2m"
+
+# Idle time before darkening outputs using line.dark_with. Shortest is "1m".
+idle_dark = "10m"
+
+# Show the privacy-safe top Signal Rail on the login screen.
+show_rail = true
+
+# Username pre-selected at boot (empty uses the last user or first human UID).
+default_user = ""
+
+# Session label pre-selected at boot (empty uses the last session or Lamproom (Niri)).
+default_session = ""
+
 [lamp]
 # What turns the moon in your bar amber ("warn") or red ("error") while the
 # line waits. "off" keeps it dim; the tooltip and `layover check` still say

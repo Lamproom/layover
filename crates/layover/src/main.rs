@@ -10,6 +10,8 @@
 #[cfg(target_os = "linux")]
 mod audition;
 #[cfg(target_os = "linux")]
+mod backdrop;
+#[cfg(target_os = "linux")]
 mod daemon;
 #[cfg(target_os = "linux")]
 mod dark;
@@ -19,6 +21,8 @@ mod desk;
 mod doctor;
 #[cfg(target_os = "linux")]
 mod feeds;
+#[cfg(target_os = "linux")]
+mod greeter_sync;
 #[cfg(target_os = "linux")]
 mod hud;
 #[cfg(target_os = "linux")]
@@ -94,6 +98,7 @@ Usage:
   layover thumbs [<id>...] [--force] [--first=<id>,<id>] [--gentle]
                                  draw the drawer's thumbnails (only stale ones unless --force),
                                  some of them first, with a pause between
+  layover sync-greeter           sync theme, settings, plate and Signal Rail to /var/lib/lamproom/greeter/
   layover --version
 
 The config is ~/.config/layover/layover.toml; `layover check` explains it.
@@ -156,6 +161,8 @@ fn run(args: &[String]) -> Result<i32> {
             | "warm"
             | "lock"
             | "dark"
+            | "backdrop"
+            | "sync-greeter"
             | "doctor"
     ) {
         return wayland_only(cmd);
@@ -304,6 +311,25 @@ fn run(args: &[String]) -> Result<i32> {
         "rotation" => rotation_cmd(rest),
         "wear" => wear_cmd(rest),
         "thumbs" => thumbs_cmd(rest),
+        #[cfg(target_os = "linux")]
+        "backdrop" => backdrop::cmd(rest),
+        #[cfg(target_os = "linux")]
+        "sync-greeter" => {
+            let (cfg, _) = Config::load_or_salvage(&paths::config_file());
+            let r = greeter_sync::sync_all(&cfg, None)?;
+            if !r.writable {
+                eprintln!(
+                    "layover: greeter drop dir {} is not writable by this user (check ownership and /etc/tmpfiles.d/lamproom-greeter.conf)",
+                    r.dir
+                );
+                return Ok(1);
+            }
+            println!(
+                "greeter sync ({}): theme={} config={} plate={} rail={}",
+                r.dir, r.wrote_theme, r.wrote_config, r.wrote_plate, r.wrote_rail
+            );
+            Ok(0)
+        }
         "-V" | "--version" | "version" => {
             println!("layover {VERSION}");
             Ok(0)
@@ -319,9 +345,8 @@ fn run(args: &[String]) -> Result<i32> {
 /// Refuse arguments a command doesn't take, so a typo is not ignored.
 fn check_args(cmd: &str, rest: &[String]) -> Result<()> {
     let (most, flags): (usize, &[&str]) = match cmd {
-        "daemon" | "bar" | "status" | "now" | "stop" | "release" | "check" | "doctor" | "hacks" => {
-            (0, &[])
-        }
+        "daemon" | "bar" | "status" | "now" | "stop" | "release" | "check" | "doctor" | "hacks"
+        | "sync-greeter" => (0, &[]),
         "lock" => (0, &[]),
         "toggle" | "show" | "menu" => (1, &["--center"]),
         "hold" | "next" | "warm" => (1, &[]),

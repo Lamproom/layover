@@ -377,6 +377,9 @@ pub fn run(cfg: Config, problems: Vec<String>) -> Result<()> {
         d.step(Event::FoundDark);
     }
     d.look(Look::Lock);
+    if let Err(e) = crate::greeter_sync::sync_all(&d.cfg, d.readings.get(&Feed::Switchyard)) {
+        log(&format!("greeter sync: {e:#}"));
+    }
     d.serve(rx)
 }
 
@@ -436,6 +439,7 @@ impl Daemon {
 
     fn serve(&mut self, rx: Receiver<Msg>) -> Result<()> {
         let mut next_tick = Instant::now() + TICK;
+        let mut next_greeter_sync = Instant::now() + Duration::from_secs(30);
         loop {
             let mut wait = next_tick.saturating_duration_since(Instant::now());
             if self.warm.moving() {
@@ -482,6 +486,13 @@ impl Daemon {
                     log("the saver didn't stop when asked; killing it");
                     // SAFETY: plain signal to our own child.
                     unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+                }
+                if Instant::now() >= next_greeter_sync {
+                    next_greeter_sync = Instant::now() + Duration::from_secs(30);
+                    let _ = crate::greeter_sync::sync_all(
+                        &self.cfg,
+                        self.readings.get(&Feed::Switchyard),
+                    );
                 }
             }
             self.step_warm();
@@ -750,6 +761,9 @@ impl Daemon {
                     None => {
                         self.readings.remove(&feed);
                     }
+                }
+                if feed == Feed::Switchyard {
+                    let _ = crate::greeter_sync::sync_signal_rail(self.readings.get(&feed));
                 }
                 self.recompute_desk();
             }

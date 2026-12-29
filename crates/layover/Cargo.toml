@@ -20,6 +20,7 @@ layover-hacks = { path = "../layover-hacks" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 wgpu = { version = "30", default-features = false, features = ["wgsl", "std"] }
 # The windowed saver: Windows' .scr and macOS (and `saver --window` here).
 winit = "0.30"

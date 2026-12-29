@@ -16,14 +16,14 @@ path = "src/main.rs"
 # The lock is Linux (Wayland) only.
 [target.'cfg(target_os = "linux")'.dependencies]
 layover-core = { path = "../layover-core" }
+layover-ui = { path = "../layover-ui" }
+bar-anchor.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 libc.workspace = true
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "xkbcommon"] }
 wayland-client = "0.31"
-cairo-rs = "0.22"
-pango = "0.22"
-pangocairo = "0.22"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 zeroize = "1"
 # logind's LockedHint, the way the daemon talks to logind.
 zbus = { version = "6", default-features = false, features = ["default-rt"] }

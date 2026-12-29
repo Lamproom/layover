@@ -1,16 +1,7 @@
-//! `layover-lock`: Layover's lock screen. It locks the session through
-//! `ext-session-lock-v1`, draws black with a dim clock and a password field
-//! on every output, and unlocks once PAM takes the password.
-//!
-//! Two rules hold everywhere in this crate:
-//!
-//! - It fails closed. The compositor keeps the session locked when this
-//!   program ends without unlocking, and only a password PAM accepted
-//!   unlocks (`app::App::unlock`).
-//! - It must not fail. A locker that ends while the session is locked leaves
-//!   the compositor's fallback screen and nowhere to type, so nothing here
-//!   may panic: drawing that goes wrong is drawn simpler, and everything
-//!   that can be checked is checked before the session locks.
+//! `layover-lock`: Layover's lock screen. Uses the shared pure-CPU
+//! `layover-ui` renderer so it matches `layover-greeter` identically (minus the
+//! pre-login session picker), while keeping zero GPU/Vulkan TCB in-process and
+//! failing closed on `ext-session-lock-v1`.
 
 // A panic in the event loop would strand a locked session.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
@@ -18,36 +9,44 @@
 #[cfg(target_os = "linux")]
 mod app;
 #[cfg(target_os = "linux")]
-mod draw;
+mod backdrop_client;
 #[cfg(target_os = "linux")]
 mod notify;
 #[cfg(target_os = "linux")]
 mod pam;
-#[cfg(target_os = "linux")]
-mod prompt;
 
 use std::io::Write;
 
 const VERSION: &str = concat!("layover-lock ", env!("CARGO_PKG_VERSION"));
 
 fn main() {
-    // Before anything touches Wayland, PAM or D-Bus.
-    let first = std::env::args().nth(1);
-    match first.as_deref() {
-        Some("-V" | "--version" | "version") => {
-            let _ = writeln!(std::io::stdout(), "{VERSION}");
-            return;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(first) = args.first() {
+        match first.as_str() {
+            "-V" | "--version" | "version" => {
+                let _ = writeln!(std::io::stdout(), "{VERSION}");
+                return;
+            }
+            "-h" | "--help" | "help" => {
+                let _ = writeln!(
+                    std::io::stdout(),
+                    "{VERSION}\nLocks the session until you authenticate. Supports --shot <png> [--state <name>]."
+                );
+                return;
+            }
+            "--shot" => {
+                #[cfg(target_os = "linux")]
+                {
+                    std::process::exit(app::shot_cmd(&args[1..]));
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    say("--shot runs on Linux only");
+                    std::process::exit(1);
+                }
+            }
+            odd => say(&format!("ignoring `{odd}`")),
         }
-        Some("-h" | "--help" | "help") => {
-            let _ = writeln!(
-                std::io::stdout(),
-                "{VERSION}\nLocks the session until you type your password. It takes no options."
-            );
-            return;
-        }
-        // Locking matters more than an argument it doesn't know.
-        Some(odd) => say(&format!("ignoring `{odd}`: it takes no options")),
-        None => {}
     }
     std::process::exit(run());
 }
@@ -69,8 +68,7 @@ fn run() -> i32 {
     1
 }
 
-/// One line to stderr, the daemon's log when it started this. `eprintln!`
-/// panics when stderr is gone, and this must not.
+/// One line to stderr without panicking if stderr is closed.
 fn say(what: &str) {
     let _ = writeln!(std::io::stderr(), "layover-lock: {what}");
 }
