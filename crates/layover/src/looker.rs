@@ -1,6 +1,6 @@
 //! Reads what holds the line and whether the session is locked, on a thread
-//! of its own: `pactl` and Hyprland can hang, and the daemon's loop must not
-//! wait for them.
+//! of its own: PipeWire, `pactl` fallback, and Hyprland can stall, and the
+//! daemon's loop must not wait for them.
 
 use crate::daemon::{Msg, command_output};
 use crate::log::log;
@@ -41,9 +41,14 @@ pub fn start(cfg: &Config, lock: LockPids, tx: Sender<Msg>) -> Sender<(u64, Look
     let cfg = cfg.clone();
     let _ = std::thread::Builder::new().name("looker".into()).spawn(move || {
         let mut hyprland = Outage::default();
-        let mut pactl = Outage::default();
+        let mut sound = Outage::default();
+        #[cfg(target_os = "linux")]
+        let audio_watcher = (cfg.holds.audio != AudioHold::Off || cfg.holds.mic)
+            .then(crate::audio_hold::AudioWatcher::start);
         for (generation, look) in asked {
-            let holds = look.wants_holds().then(|| read(&cfg, &mut hyprland, &mut pactl));
+            let holds = look
+                .wants_holds()
+                .then(|| read(&cfg, &mut hyprland, &mut sound, audio_watcher.as_ref()));
             let locked = session_locked(&cfg.line.lock_command, &lock);
             if tx.send(Msg::Looked { generation, look, holds, locked }).is_err() {
                 return;
@@ -53,7 +58,12 @@ pub fn start(cfg: &Config, lock: LockPids, tx: Sender<Msg>) -> Sender<(u64, Look
     ask
 }
 
-fn read(cfg: &Config, hyprland: &mut Outage, pactl: &mut Outage) -> HoldSnapshot {
+fn read(
+    cfg: &Config,
+    hyprland: &mut Outage,
+    sound: &mut Outage,
+    audio_watcher: Option<&crate::audio_hold::AudioWatcher>,
+) -> HoldSnapshot {
     let mut h = HoldSnapshot::default();
     if cfg.holds.inhibitors && hyprland_here() {
         let read = bar_anchor::hypr::query("j/clients")
@@ -68,27 +78,44 @@ fn read(cfg: &Config, hyprland: &mut Outage, pactl: &mut Outage) -> HoldSnapshot
         h.inhibitors = read.unwrap_or_default();
     }
     let wants_audio = cfg.holds.audio != AudioHold::Off;
-    if (wants_audio || cfg.holds.mic) && crate::feeds::resolve("pactl").is_some() {
-        let list = |what: &str| command_output("pactl", &["-f", "json", "list", what]);
-        let audio = if wants_audio {
-            list("sink-inputs").and_then(|j| holds::audio_playing(&j).ok())
+    if wants_audio || cfg.holds.mic {
+        let native = audio_watcher.and_then(|w| w.snapshot());
+
+        if let Some(st) = native {
+            sound.read(true);
+            h.audio = wants_audio && st.audio_playing;
+            h.mic = cfg.holds.mic && st.mic_recording;
+        } else if crate::feeds::resolve("pactl").is_some() {
+            let list = |what: &str| command_output("pactl", &["-f", "json", "list", what]);
+            let audio = if wants_audio {
+                list("sink-inputs").and_then(|j| holds::audio_playing(&j).ok())
+            } else {
+                Some(false)
+            };
+            // A sound server that just failed to answer would only hang again.
+            let mic = match (cfg.holds.mic, audio) {
+                (true, Some(_)) => {
+                    list("source-outputs").and_then(|j| holds::mic_recording(&j).ok())
+                }
+                (true, None) => None,
+                (false, _) => Some(false),
+            };
+            if sound.read(audio.is_some() && mic.is_some()) {
+                h.unreadable = Some("The sound server".into());
+            }
+            if sound.began() {
+                log("PipeWire was unavailable and pactl didn't say what is playing or recording");
+            }
+            h.audio = audio.unwrap_or(false);
+            h.mic = mic.unwrap_or(false);
         } else {
-            Some(false)
-        };
-        // A sound server that just failed to answer would only hang again.
-        let mic = match (cfg.holds.mic, audio) {
-            (true, Some(_)) => list("source-outputs").and_then(|j| holds::mic_recording(&j).ok()),
-            (true, None) => None,
-            (false, _) => Some(false),
-        };
-        if pactl.read(audio.is_some() && mic.is_some()) {
-            h.unreadable = Some("The sound server".into());
+            if sound.read(false) {
+                h.unreadable = Some("The sound server".into());
+            }
+            if sound.began() {
+                log("PipeWire wasn't connected and pactl isn't installed");
+            }
         }
-        if pactl.began() {
-            log("pactl didn't say what is playing or recording");
-        }
-        h.audio = audio.unwrap_or(false);
-        h.mic = mic.unwrap_or(false);
     }
     h
 }

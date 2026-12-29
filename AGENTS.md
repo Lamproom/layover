@@ -8,7 +8,7 @@ the care pass, the wear test or a default.
 
 - `layover-core`: config and its defaults, durations, the loosened-value
   check, the state machine (`state.rs`: events in, effects out), holds
-  parsing (pactl streams, Hyprland clients), the line (`feeds.rs`: each
+  parsing (PipeWire / pactl streams, compositor clients), the line (`feeds.rs`: each
   tool's waybar lamp read into facts and a board row), the lamp, the drawer's
   snapshot, the socket protocol, the waybar reader and the wear cache.
   No Wayland, no GPU.
@@ -100,7 +100,8 @@ release workflow refuses any other commit.
 - New config keys go in `config.rs` defaults, `packaging/examples/config.toml`
   (with the reason and, for a protective value, the warning) and the spec. A
   test fails when the example and the defaults disagree.
-- Hands off other programs: Layover reads Hyprland and pactl and never changes
+- Hands off other programs: Layover reads compositor IPC and PipeWire (with
+  `pactl` fallback) and never changes
   their state. The only things it sends are output power, gamma (the night
   light and a black dark), the user's lock command and the user's own
   commands.

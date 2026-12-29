@@ -205,9 +205,9 @@ When a station is reached, the daemon checks what holds it:
 | Hold | Source | Holds |
 | --- | --- | --- |
 | Inhibitor | Hyprland clients with `inhibitingIdle`, minus `holds.ignore` | saver, lock, dark |
-| Microphone | an uncorked `pactl` source output that is not a level meter | saver, lock, dark |
-| Audio | an uncorked, unmuted `pactl` sink input | `holds.audio`: `"dark"` (default), `"all"` (saver, lock and dark) or `"off"`; never the lock screen's own dark |
-| Not answering | Hyprland's socket or `pactl` is there but gave no answer | saver, dark; for three readings in a row |
+| Microphone | an active PipeWire `Stream/Input/Audio` stream (via `libpipewire`, with `pactl` fallback) that is not a level meter | saver, lock, dark |
+| Audio | an active, unmuted PipeWire `Stream/Output/Audio` stream (via `libpipewire`, with `pactl` fallback) | `holds.audio`: `"dark"` (default), `"all"` (saver, lock and dark) or `"off"`; never the lock screen's own dark |
+| Not answering | compositor IPC or audio state is there but gave no answer | saver, dark; for three readings in a row |
 | On air | Logbook recording or dictating (the line), `feeds.hold_on_air` | saver, lock, dark |
 | Meeting soon | Timetable's `soon` or `now` (the line), `feeds.hold_meeting` | saver |
 | Manual | `layover hold <duration>` | saver, lock, dark |
@@ -225,9 +225,12 @@ Holds and whether the session is locked are read on a thread of their own
 input, the wake or a command. An answer asked for before input came back is
 dropped.
 
-Streams come from `pactl -f json list sink-inputs` and `source-outputs`, the
-view sway-audio-idle-inhibit uses, run when a station is reached and, while the
-drawer is open, every 30 seconds so its Now tab can say what holds the line. ALSA's
+Streams come from a live PipeWire registry watcher (`audio_hold.rs`, linked
+against `libpipewire`) tracking `Stream/Output/Audio` and `Stream/Input/Audio`
+nodes and their `SPA_PROP_mute` params, falling back to `pactl -f json list
+sink-inputs` and `source-outputs` only when PipeWire is unavailable. The watcher
+starts lazily only when audio or microphone holds are enabled, and updates while
+idle or while the drawer is open so its Now tab can say what holds the line. ALSA's
 status can't tell a device PipeWire holds open from one that is recording.
 
 ### The state machine

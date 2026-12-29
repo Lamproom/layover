@@ -170,8 +170,8 @@ install -Dm755 layover layover-board layover-lock -t ~/.local/bin/
 sudo install -Dm644 pam/layover /etc/pam.d/layover
 ```
 
-Or build it, which needs Rust and git (for the commit `layover --version`
-shows):
+Or build it, which needs Rust, git (for the commit `layover --version`
+shows), `clang` and PipeWire development headers (`libpipewire`):
 
 ```sh
 cargo build --release --locked
@@ -179,7 +179,7 @@ install -Dm755 target/release/{layover,layover-board,layover-lock} -t ~/.local/b
 sudo install -Dm644 packaging/pam/layover /etc/pam.d/layover
 ```
 
-It needs a Vulkan driver, `pactl` (for the audio and microphone holds),
+It needs a Vulkan driver, PipeWire (`libpipewire`, for the audio and microphone holds),
 GTK4 and `gtk4-layer-shell` (for the drawer) and a compositor with
 `ext-idle-notify-v1`, `wlr-layer-shell`, `wlr-output-power-management` and
 `ext-session-lock-v1` (for the lock).
@@ -206,7 +206,7 @@ hl.exec_cmd("~/.local/bin/layover daemon")
 Then add the lamp to waybar from `packaging/examples/waybar-modules.jsonc`
 and `packaging/examples/waybar-style.css`, and run `layover doctor`. It
 checks the config, the daemon and `layover.service`, the three Wayland
-protocols, the Vulkan adapter, `pactl`, Hyprland's socket, the lock command,
+protocols, the Vulkan adapter, PipeWire, Hyprland's socket, the lock command,
 logind, the feeds, the waybar module and the drawer with its libraries, and
 exits 1 when something is broken.
 

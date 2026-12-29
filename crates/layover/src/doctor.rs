@@ -1,7 +1,6 @@
-//! `layover doctor`: gathers what the compositor, the GPU, pactl, Hyprland,
+//! `layover doctor`: gathers what the compositor, the GPU, PipeWire, Hyprland,
 //! the daemon and waybar say, and prints one line per check. Everything here
-//! reads; the only programs it runs are `pactl` and `systemctl --user
-//! is-active`. The plain-data checks are in `layover_core::doctor`.
+//! reads; `pactl` is only run if native PipeWire probing fails.
 
 use anyhow::{Context, Result};
 use layover_core::config::Config;
@@ -179,22 +178,33 @@ fn daemon() -> Vec<Check> {
     out
 }
 
-fn pactl() -> Check {
+fn audio() -> Check {
+    let pw_err = match crate::audio_hold::probe(std::time::Duration::from_secs(2)) {
+        Ok(st) => {
+            return Check::ok(
+                "PipeWire",
+                format!(
+                    "native audio and microphone holds (audio {}, mic {})",
+                    if st.audio_playing { "playing" } else { "quiet" },
+                    if st.mic_recording { "recording" } else { "quiet" }
+                ),
+            );
+        }
+        Err(e) => e,
+    };
+
     match crate::daemon::command_output("pactl", &["-f", "json", "list", "sink-inputs"]) {
         Some(json) => match layover_core::holds::audio_playing(&json) {
             Ok(playing) => Check::ok(
                 "pactl",
                 format!(
-                    "the audio and microphone holds read it (audio {})",
+                    "fallback audio and microphone holds (audio {})",
                     if playing { "playing" } else { "quiet" }
                 ),
             ),
             Err(e) => Check::fail("pactl", format!("{e:#}")),
         },
-        None if crate::feeds::resolve("pactl").is_some() => {
-            Check::fail("pactl", "did not answer; the audio and microphone holds are off")
-        }
-        None => Check::fail("pactl", "not installed; the audio and microphone holds are off"),
+        None => Check::fail("PipeWire", format!("{pw_err:#}")),
     }
 }
 
@@ -283,7 +293,7 @@ pub fn checks() -> Vec<Check> {
         Ok(gpu) => Check::ok("Vulkan", gpu.describe()),
         Err(e) => Check::fail("Vulkan", format!("{e:#}")),
     });
-    out.push(pactl());
+    out.push(audio());
     if cfg.holds.inhibitors {
         out.push(match bar_anchor::hypr::query("j/clients").ok() {
             Some(_) => Check::ok("Hyprland IPC", "idle inhibitors are read from its clients"),

@@ -8,6 +8,8 @@
 // Linux (Wayland) only; the hacks, the wear test, the thumbnails and the
 // windowed saver (`window.rs`, Windows' .scr) build everywhere.
 #[cfg(target_os = "linux")]
+mod audio_hold;
+#[cfg(target_os = "linux")]
 mod audition;
 #[cfg(target_os = "linux")]
 mod backdrop;
@@ -83,7 +85,7 @@ Usage:
   layover warm off|on            turn the night light off until morning, or back on
   layover check                  check the config and list every value looser than shipped
   layover doctor                 check the setup: the daemon, the compositor, Vulkan,
-                                 pactl, the lock, waybar and the drawer
+                                 PipeWire, the lock, waybar and the drawer
   layover hacks                  list the hacks (* in the rotation, ** starred)
   layover rotation <id> never|sometimes|often
                                  take a hack out of the rotation, put it back, or star it

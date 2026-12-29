@@ -41,6 +41,8 @@ raw-window-handle = "0.6"
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
 # The Stream trait, to read zbus's signal streams one at a time.
 futures-core = "0.3"
+# Native audio/mic hold detection without shelling out to pactl.
+pipewire = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["dx12", "vulkan", "wgsl", "std"] }
