@@ -440,6 +440,9 @@ impl Daemon {
     fn serve(&mut self, rx: Receiver<Msg>) -> Result<()> {
         let mut next_tick = Instant::now() + TICK;
         let mut next_greeter_sync = Instant::now() + Duration::from_secs(30);
+        // Before the first wait, which can last a whole tick: at night the
+        // screens are clear until this is sent.
+        self.step_warm();
         loop {
             let mut wait = next_tick.saturating_duration_since(Instant::now());
             if self.warm.moving() {

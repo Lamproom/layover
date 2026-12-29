@@ -504,8 +504,10 @@ picker is open (its `lineside-picker` layer, seen on Hyprland's event socket)
 the color is handed back at once so you pick by true colors, and it returns
 over two seconds when the picker closes. A picker can also ask for this over
 the socket (`picking`), which works on any compositor; one that never says it
-has finished is forgotten after two minutes. A click, a daemon started at night
-and the picker closing all move at that same pace.
+has finished is forgotten after two minutes. A click moves at that same pace. A
+daemon started at night shows the color at once, with no fade: the compositor
+cleared it when the last daemon exited, and fading back in on every restart
+looked like a flicker.
 
 ## Config
 

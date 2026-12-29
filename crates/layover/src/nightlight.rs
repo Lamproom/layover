@@ -11,8 +11,8 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-/// How fast the color moves when it must catch up (a click, the daemon
-/// starting at night, the picker closing): the whole way in two seconds.
+/// How fast the color moves when it must catch up (a click, the picker
+/// closing): the whole way in two seconds.
 const CATCH_UP_PER_SEC: f64 = 0.5;
 
 /// Lineside's color picker's layer-shell namespace.
@@ -70,12 +70,19 @@ fn off_file() -> std::path::PathBuf {
 }
 
 impl NightLight {
+    /// Starts at the color the schedule wants now: a daemon restarted at
+    /// night would otherwise fade in from true colors, which looks like a
+    /// flicker.
     pub fn new(cfg: &Warm, available: bool) -> NightLight {
         let off_until = std::fs::read_to_string(off_file())
             .ok()
             .and_then(|t| t.trim().parse::<u64>().ok())
             .filter(|&t| t > unix_now());
-        NightLight {
+        NightLight::starting(cfg, available, off_until, unix_now())
+    }
+
+    fn starting(cfg: &Warm, available: bool, off_until: Option<u64>, unix: u64) -> NightLight {
+        let mut n = NightLight {
             cfg: cfg.clone(),
             available,
             refused: false,
@@ -85,7 +92,9 @@ impl NightLight {
             layer_open: false,
             asked_until: None,
             last_step: Instant::now(),
-        }
+        };
+        n.shown = n.target(unix);
+        n
     }
 
     pub fn enabled(&self) -> bool {
@@ -349,6 +358,19 @@ mod tests {
         n.ask_picking(true);
         assert_eq!(n.step(), Some(None), "the color is handed back");
         assert_eq!(n.step(), None, "and only once");
+    }
+
+    #[test]
+    fn a_daemon_started_at_night_is_warm_at_once() {
+        let cfg = Warm { enabled: true, ..Warm::default() };
+        let now = unix_now();
+        let night = (0..24 * 60)
+            .map(|m| now + m * 60)
+            .find(|&t| light().scheduled(t) >= 1.0)
+            .expect("a warm minute in the next day");
+        assert_eq!(NightLight::starting(&cfg, true, None, night).shown, 1.0);
+        // Turned off until morning, it stays clear across a restart.
+        assert_eq!(NightLight::starting(&cfg, true, Some(night + 60), night).shown, 0.0);
     }
 
     #[test]
