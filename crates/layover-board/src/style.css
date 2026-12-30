@@ -30,30 +30,30 @@ window.drawer entry > image { color: @ba_dim; }
 .card.go, .card.caution, .card.stop, .card.frost, .card.violet, .card.idle { color: @ba_fg; }
 .t-label {
   color: @ba_dim;
-  font-size: 10px;
+  font-size: 0.82em;
   font-weight: bold;
   letter-spacing: 1px;
 }
 .card.loose .t-label.head { color: @ba_caution; }
-.big { font-size: 24px; font-weight: bold; }
-.reason { font-size: 12px; }
-.cheap { font-size: 12px; color: @ba_caution; }
-.card .key { font-weight: bold; font-size: 12px; }
-.why { color: @ba_dim; font-size: 11.5px; }
+.big { font-size: 1.85em; font-weight: bold; }
+.reason { font-size: 0.92em; }
+.cheap { font-size: 0.92em; color: @ba_caution; }
+.card .key { font-weight: bold; font-size: 0.92em; }
+.why { color: @ba_dim; font-size: 0.88em; }
 
 /* ---- hacks ---- */
-.hack-name { font-weight: bold; font-size: 13.5px; }
-.about { color: @ba_dim; font-size: 11.5px; }
-.verdict { font-weight: bold; font-size: 11px; }
-.showing { color: @ba_accent; font-size: 10.5px; font-weight: bold; }
+.hack-name { font-weight: bold; font-size: 1.04em; }
+.about { color: @ba_dim; font-size: 0.88em; }
+.verdict { font-weight: bold; font-size: 0.85em; }
+.showing { color: @ba_accent; font-size: 0.82em; font-weight: bold; }
 
 /* ---- history ---- */
-.hist-time { color: @ba_dim; font-size: 11px; font-feature-settings: "tnum"; min-width: 64px; }
-.hist-what { font-weight: bold; font-size: 12px; }
-.hist-why { color: @ba_dim; font-size: 11.5px; }
+.hist-time { color: @ba_dim; font-size: 0.85em; font-feature-settings: "tnum"; min-width: 64px; }
+.hist-what { font-weight: bold; font-size: 0.92em; }
+.hist-why { color: @ba_dim; font-size: 0.88em; }
 
 /* ---- buttons ---- */
-.actions button { font-size: 12px; padding: 4px 11px; }
+.actions button { font-size: 0.92em; padding: 4px 11px; }
 .actions button:disabled { color: @ba_idle; background: transparent; border-style: dashed; }
 .actions button.primary:hover { border-color: @ba_fg; }
 .actions button.primary:disabled { background: transparent; border-color: @ba_border; color: @ba_idle; }
@@ -69,7 +69,7 @@ button.chip {
   min-height: 0;
   min-width: 0;
   padding: 2px 9px;
-  font-size: 11px;
+  font-size: 0.85em;
 }
 button.chip:hover { background: @ba_tile_hover; color: @ba_fg; }
 button.chip.active { background: alpha(@ba_accent, 0.16); border-color: alpha(@ba_accent, 0.45); color: @ba_fg; }
@@ -87,15 +87,15 @@ button.chip.active { background: alpha(@ba_accent, 0.16); border-color: alpha(@b
   color: @ba_dim;
   min-height: 0;
   padding: 3px 9px;
-  font-size: 11px;
+  font-size: 0.85em;
 }
 .seg button:hover { color: @ba_fg; }
 .seg button.active { background: @ba_tile_hover; color: @ba_fg; font-weight: bold; }
-.seg.wide button { padding: 6px 0; font-size: 11.5px; }
+.seg.wide button { padding: 6px 0; font-size: 0.88em; }
 .seg button.active.never { background: alpha(@ba_stop, 0.22); }
 .seg button.active.often { background: alpha(@ba_caution, 0.2); }
-.count { font-size: 11px; }
-.small { font-size: 11px; }
+.count { font-size: 0.85em; }
+.small { font-size: 0.85em; }
 .card.hack { padding: 6px; }
 button.open {
   background: transparent;
@@ -116,7 +116,7 @@ button.open {
 .hack-row { padding: 0 2px 0 4px; }
 .hack-line { padding: 4px 6px; border-radius: 9px; }
 .hack-line:hover { background: @ba_tile; }
-.kind { color: @ba_dim; font-size: 10.5px; }
+.kind { color: @ba_dim; font-size: 0.82em; }
 /* ON SCREEN and UP NEXT over a picture. */
 .badge.on-thumb {
   margin: 6px;
@@ -135,27 +135,26 @@ button.star {
   padding: 1px 6px;
   border-radius: 7px;
   color: @ba_idle;
-  font-size: 17px;
+  font-size: 1.31em;
 }
 button.star:hover { background: @ba_tile_hover; color: @ba_fg; }
 button.star:disabled { color: @ba_idle; }
 button.star:checked { color: @ba_caution; background: transparent; }
-.sheet-name { font-size: 20px; font-weight: bold; }
-.meter-row { font-size: 11.5px; }
-.meter-name { color: @ba_fg; }
-.meter-value { color: @ba_dim; font-feature-settings: "tnum"; }
+.sheet-name { font-size: 1.54em; font-weight: bold; }
+.meter-name { color: @ba_fg; font-size: 0.88em; }
+.meter-value { color: @ba_dim; font-size: 0.88em; font-feature-settings: "tnum"; }
 
 /* ---- the now tab ---- */
-.aside { font-size: 12px; }
+.aside { font-size: 0.92em; }
 .rail { color: @ba_fg; }
 .rail-accent { color: @ba_accent; }
 .rail-accent.held { color: @ba_caution; }
 .rail-dim { color: @ba_dim; }
 .rail-hole { color: @ba_well; }
-.hold-dot { font-size: 9px; margin-top: 3px; }
+.hold-dot { font-size: 0.82em; margin-top: 3px; }
 .hold-dot.mine { color: @ba_caution; }
 .hold-dot.theirs { color: @ba_accent; }
-.hold-what { font-size: 12px; }
+.hold-what { font-size: 0.92em; }
 .hold-chips button {
   background: @ba_tile;
   border: 1px solid alpha(@ba_border, 0.6);
@@ -164,15 +163,15 @@ button.star:checked { color: @ba_caution; background: transparent; }
   color: @ba_fg;
   min-height: 0;
   padding: 5px 0;
-  font-size: 11.5px;
+  font-size: 0.88em;
 }
 .hold-chips button:disabled { color: @ba_idle; background: transparent; border-style: dashed; }
 .hold-chips button:hover { background: alpha(@ba_caution, 0.15); border-color: @ba_caution; }
 .later { opacity: 0.7; }
-.next-name { font-size: 12px; font-weight: bold; }
+.next-name { font-size: 0.92em; font-weight: bold; }
 
 /* ---- the quick menu ---- */
-.menu-state { font-weight: bold; font-size: 13px; }
+.menu-state { font-weight: bold; font-size: 1.00em; }
 .menu-items button {
   background: transparent;
   border: none;
@@ -181,7 +180,7 @@ button.star:checked { color: @ba_caution; background: transparent; }
   color: @ba_fg;
   min-height: 0;
   padding: 7px 9px;
-  font-size: 12px;
+  font-size: 0.92em;
 }
 .menu-items button:hover { background: @ba_tile_hover; }
 .menu-items button:disabled { color: @ba_idle; }
@@ -194,72 +193,9 @@ button.star:checked { color: @ba_caution; background: transparent; }
 .day-dark { color: @ba_well; }
 .day-edge { color: @ba_idle; }
 .day-now { color: @ba_fg; }
-.swatch { font-size: 11px; }
+.swatch { font-size: 0.85em; }
 .swatch.day-dark { color: @ba_idle; }
-.hour { color: @ba_dim; font-size: 10px; }
-
-/* ---- bar-anchor v0.7.0 scale presets ---- */
-window.drawer.scale-comfort .t-label,
-window.drawer.scale-comfort .hour { font-size: 11.5px; }
-window.drawer.scale-comfort .big { font-size: 27.5px; }
-window.drawer.scale-comfort .reason,
-window.drawer.scale-comfort .cheap,
-window.drawer.scale-comfort .card .key,
-window.drawer.scale-comfort .hist-what,
-window.drawer.scale-comfort .actions button,
-window.drawer.scale-comfort .aside,
-window.drawer.scale-comfort .hold-what,
-window.drawer.scale-comfort .next-name,
-window.drawer.scale-comfort .menu-items button { font-size: 14px; }
-window.drawer.scale-comfort .why,
-window.drawer.scale-comfort .about,
-window.drawer.scale-comfort .hist-why,
-window.drawer.scale-comfort .seg.wide button,
-window.drawer.scale-comfort .meter-row,
-window.drawer.scale-comfort .hold-chips button { font-size: 13px; }
-window.drawer.scale-comfort .hack-name { font-size: 15.5px; }
-window.drawer.scale-comfort .verdict,
-window.drawer.scale-comfort .hist-time,
-window.drawer.scale-comfort button.chip,
-window.drawer.scale-comfort .seg button,
-window.drawer.scale-comfort .count,
-window.drawer.scale-comfort .small,
-window.drawer.scale-comfort .swatch { font-size: 12.5px; }
-window.drawer.scale-comfort .showing,
-window.drawer.scale-comfort .kind { font-size: 12px; }
-window.drawer.scale-comfort .sheet-name { font-size: 23px; }
-window.drawer.scale-comfort .menu-state { font-size: 15px; }
-
-window.drawer.scale-large .t-label,
-window.drawer.scale-large .hour { font-size: 12.5px; }
-window.drawer.scale-large .big { font-size: 30px; }
-window.drawer.scale-large .reason,
-window.drawer.scale-large .cheap,
-window.drawer.scale-large .card .key,
-window.drawer.scale-large .hist-what,
-window.drawer.scale-large .actions button,
-window.drawer.scale-large .aside,
-window.drawer.scale-large .hold-what,
-window.drawer.scale-large .next-name,
-window.drawer.scale-large .menu-items button { font-size: 15px; }
-window.drawer.scale-large .why,
-window.drawer.scale-large .about,
-window.drawer.scale-large .hist-why,
-window.drawer.scale-large .seg.wide button,
-window.drawer.scale-large .meter-row,
-window.drawer.scale-large .hold-chips button { font-size: 14.5px; }
-window.drawer.scale-large .hack-name { font-size: 17px; }
-window.drawer.scale-large .verdict,
-window.drawer.scale-large .hist-time,
-window.drawer.scale-large button.chip,
-window.drawer.scale-large .seg button,
-window.drawer.scale-large .count,
-window.drawer.scale-large .small,
-window.drawer.scale-large .swatch { font-size: 13.5px; }
-window.drawer.scale-large .showing,
-window.drawer.scale-large .kind { font-size: 13px; }
-window.drawer.scale-large .sheet-name { font-size: 25px; }
-window.drawer.scale-large .menu-state { font-size: 16px; }
+.hour { color: @ba_dim; font-size: 0.82em; }
 
 /* The night light's level: amber, like the warmth it shows. */
 .warm-level trough { min-height: 6px; border-radius: 3px; background: alpha(@ba_fg, 0.12); }

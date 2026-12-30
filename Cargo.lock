@@ -167,8 +167,8 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "bar-anchor"
-version = "0.15.6"
-source = "git+https://github.com/Lamproom/bar-anchor?tag=v0.15.6#a3f893d29c06738547b9009c24bb1d7a01012f61"
+version = "0.15.7"
+source = "git+https://github.com/Lamproom/bar-anchor?tag=v0.15.7#f695bdf63b0e17f4b96894be66d87f0ae7336c80"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -605,7 +605,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -898,7 +898,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 9.0.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1384,7 +1384,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "layover"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -1410,7 +1410,7 @@ dependencies = [
 
 [[package]]
 name = "layover-board"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "async-channel",
  "bar-anchor",
@@ -1422,7 +1422,7 @@ dependencies = [
 
 [[package]]
 name = "layover-core"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -1435,7 +1435,7 @@ dependencies = [
 
 [[package]]
 name = "layover-greeter"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -1458,7 +1458,7 @@ dependencies = [
 
 [[package]]
 name = "layover-hacks"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -1474,7 +1474,7 @@ dependencies = [
 
 [[package]]
 name = "layover-lock"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -1491,7 +1491,7 @@ dependencies = [
 
 [[package]]
 name = "layover-ui"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -2581,7 +2581,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2981,7 +2981,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
