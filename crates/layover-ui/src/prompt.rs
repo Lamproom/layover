@@ -246,8 +246,9 @@ impl Prompt {
         }
         match key {
             Key::Submit => {
-                if self.password.is_empty() || self.state.is_busy() || self.state.is_locked_out(now)
-                {
+                // A lockout only counts down: PAM decides, and it may have let
+                // go sooner than the minutes it said.
+                if self.password.is_empty() || self.state.is_busy() {
                     return None;
                 }
                 self.state = AuthState::Checking { step: "Checking...".into() };
@@ -460,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_sets_shake_then_decays_and_lockout_pauses_submit() {
+    fn failed_sets_shake_then_decays_and_a_lockout_counts_down() {
         let now = Instant::now();
         let mut p = Prompt::new();
         p.press(Key::Text, "secret", now);
@@ -475,8 +476,11 @@ mod tests {
 
         p.failed("The account is locked due to 3 failed logins. (10 minutes left)", now);
         assert!(p.state.is_locked_out(now));
+        // The countdown is only what PAM said: the lockout may be over.
         p.press(Key::Text, "retry", now);
-        assert!(p.press(Key::Submit, "", now).is_none());
+        assert!(p.state.is_locked_out(now), "typing leaves the countdown");
+        assert!(p.press(Key::Submit, "", now).is_some());
+        p.failed("The account is locked due to 3 failed logins. (10 minutes left)", now);
         assert!(!p.state.is_locked_out(now + Duration::from_secs(601)));
     }
 }

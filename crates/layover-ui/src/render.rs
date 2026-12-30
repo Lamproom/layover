@@ -1376,11 +1376,12 @@ fn paint_backdrop(
     img: &BackdropImage,
     crop: Option<(f64, f64, f64, f64)>,
 ) -> Result<()> {
-    let mut raw = img.data.clone();
-    // SAFETY: `raw` is owned for the lifetime of `surf` and holds `stride * height` bytes.
+    anyhow::ensure!(img.data.len() >= img.stride * img.height as usize, "short backdrop");
+    // SAFETY: `img` outlives `surf`, holds `stride * height` bytes, and is only
+    // ever a source here: cairo never writes to one.
     let surf = unsafe {
         ImageSurface::create_for_data_unsafe(
-            raw.as_mut_ptr(),
+            img.data.as_ptr().cast_mut(),
             Format::Rgb24,
             img.width as i32,
             img.height as i32,
@@ -1399,6 +1400,10 @@ fn paint_backdrop(
         cr.save()?;
         cr.scale(sx, sy);
         cr.set_source_surface(&surf, -src_x, -src_y)?;
+        // Without this the edge pixels blend with nothing, which darkens them
+        // and takes pixman's slow path: six times the time for the same picture.
+        cr.source().set_extend(cairo::Extend::Pad);
+        cr.set_operator(Operator::Source);
         cr.paint()?;
         cr.restore()?;
         Ok(())
@@ -1436,7 +1441,10 @@ fn paint_ambient_bokeh(
         g.add_color_stop_rgba(0.7, col.0, col.1, col.2, a * 0.45);
         g.add_color_stop_rgba(1.0, col.0, col.1, col.2, 0.0);
         cr.set_source(&g)?;
-        cr.paint()?;
+        // Only where the orb is: past its edge it is clear, and filling the
+        // whole screen with it four times cost most of a frame.
+        cr.rectangle(ox - rad, oy - rad, 2.0 * rad, 2.0 * rad);
+        cr.fill()?;
     }
     Ok(())
 }

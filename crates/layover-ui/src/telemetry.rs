@@ -29,6 +29,11 @@ fn unix_now() -> u64 {
 }
 
 impl RailState {
+    /// Draws the same: when it was written doesn't show.
+    pub fn looks_like(&self, other: &Self) -> bool {
+        self.system == other.system && self.signal.same_state(&other.signal)
+    }
+
     pub fn sample(signal_rail_path: Option<&Path>) -> Self {
         let mut signal = signal_rail_path
             .and_then(|p| read_text_bounded(p).ok())

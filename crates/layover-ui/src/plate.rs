@@ -19,7 +19,9 @@ impl BackdropImage {
     /// optionally scale subpixels down for OLED safety.
     pub fn load_png(path: &Path, dim_scale: f32, max_drive: f32) -> Result<Self> {
         let bytes = read_bounded(path, MAX_PNG_BYTES)?;
-        let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        // Palettes, few bits and 16 bits all come out as 8 bits a channel.
+        decoder.set_transformations(png::Transformations::normalize_to_color8());
         let mut reader =
             decoder.read_info().with_context(|| format!("decoding {}", path.display()))?;
         let buf_len = reader
