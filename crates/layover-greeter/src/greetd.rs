@@ -112,6 +112,8 @@ impl Client {
 /// open `greetd` session instead of aborting on key absence. Note: cancelling a
 /// pending password prompt (for example, switching users on a multi-user box)
 /// sends `CancelSession`, which `pam_faillock` counts as a failed attempt.
+/// `session` (command and environment) is asked only once the login is let
+/// in, so a session picked meanwhile is the one that starts.
 #[allow(clippy::too_many_arguments)]
 pub fn run_auth_flow(
     sock_path: &Path,
@@ -119,8 +121,7 @@ pub fn run_auth_flow(
     mut password: Option<Zeroizing<Vec<u8>>>,
     mut touch_only: bool,
     mut pw_rx: Option<std::sync::mpsc::Receiver<Option<Zeroizing<Vec<u8>>>>>,
-    session_cmd: Vec<String>,
-    session_env: Vec<String>,
+    session: impl Fn() -> (Vec<String>, Vec<String>),
     tx: impl Fn(GreetdEvent),
 ) {
     let mut client = match Client::connect(sock_path) {
@@ -223,8 +224,8 @@ pub fn run_auth_flow(
             },
             Response::Success => {
                 tx(GreetdEvent::Authenticated);
-                match client.exchange(&Request::StartSession { cmd: session_cmd, env: session_env })
-                {
+                let (cmd, env) = session();
+                match client.exchange(&Request::StartSession { cmd, env }) {
                     Ok(Response::Success) => tx(GreetdEvent::Started),
                     Ok(Response::Error { description, .. }) => {
                         client.cancel_best_effort();
@@ -331,8 +332,7 @@ mod tests {
             Some(Zeroizing::new(b"hunter2".to_vec())),
             false,
             None,
-            vec!["/usr/local/bin/lamproom-session".into()],
-            vec![],
+            || (vec!["/usr/local/bin/lamproom-session".into()], vec![]),
             |e| events.lock().unwrap().push(e),
         );
         srv.join().unwrap();
@@ -356,21 +356,23 @@ mod tests {
             write_msg(&mut c, serde_json::json!({"type":"success"}));
             let s = read_msg(&mut c);
             assert_eq!(s["type"], "start_session");
+            assert_eq!(s["cmd"][0], "/bin/recovery", "the session picked last");
             write_msg(&mut c, serde_json::json!({"type":"success"}));
         });
 
         let (pw_tx, pw_rx) = std::sync::mpsc::channel();
         let events = Mutex::new(Vec::new());
+        let picked = Mutex::new("/usr/local/bin/lamproom-session");
         run_auth_flow(
             &sock,
             "nate",
             None,
             true,
             Some(pw_rx),
-            vec!["/usr/local/bin/lamproom-session".into()],
-            vec![],
+            || (vec![picked.lock().unwrap().to_string()], vec![]),
             |e| {
                 if matches!(e, GreetdEvent::NeedPassword(_)) {
+                    *picked.lock().unwrap() = "/bin/recovery";
                     let _ = pw_tx.send(Some(Zeroizing::new(b"hunter2".to_vec())));
                 }
                 events.lock().unwrap().push(e);
@@ -405,8 +407,7 @@ mod tests {
             None,
             true,
             Some(pw_rx),
-            vec!["/bin/bash".into()],
-            vec![],
+            || (vec!["/bin/bash".into()], vec![]),
             |e| {
                 events.lock().unwrap().push(e);
             },
@@ -441,8 +442,7 @@ mod tests {
             Some(Zeroizing::new(b"bad".to_vec())),
             false,
             None,
-            vec!["/bin/bash".into()],
-            vec![],
+            || (vec!["/bin/bash".into()], vec![]),
             |e| events.lock().unwrap().push(e),
         );
         srv.join().unwrap();
@@ -475,8 +475,7 @@ mod tests {
             Some(Zeroizing::new(b"wrong".to_vec())),
             false,
             None,
-            vec!["/bin/bash".into()],
-            vec![],
+            || (vec!["/bin/bash".into()], vec![]),
             |e| events.lock().unwrap().push(e),
         );
         srv.join().unwrap();

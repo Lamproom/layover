@@ -60,6 +60,7 @@ use smithay_client_toolkit::{
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle,
@@ -241,6 +242,9 @@ struct App {
     user_idx: usize,
     sessions: Vec<SessionChoice>,
     session_idx: usize,
+    /// The picked session's command and environment, as a login under way
+    /// reads it once it is let in.
+    chosen: Arc<Mutex<(Vec<String>, Vec<String>)>>,
     prompt: Prompt,
     modifiers: Modifiers,
     repeat: Option<(u32, Instant)>,
@@ -372,6 +376,7 @@ pub fn run(mock_sock: Option<PathBuf>) -> Result<i32> {
         user_idx,
         sessions,
         session_idx,
+        chosen: Default::default(),
         prompt: Prompt::new(),
         modifiers: Modifiers::default(),
         repeat: None,
@@ -717,11 +722,17 @@ impl App {
             self.hide_cursor();
         }
 
-        if now.saturating_duration_since(self.last_rail) >= RAIL_REFRESH {
+        // The dimmed and dark screens show no rail; `last_rail` stays behind,
+        // so waking reads it at once.
+        if self.idle_stage == IdleStage::Active
+            && !self.screens_dark
+            && now.saturating_duration_since(self.last_rail) >= RAIL_REFRESH
+        {
             self.last_rail = now;
             if self.cfg.show_rail {
-                self.rail = RailState::sample(Some(&self.drop_dir.join("signal-rail.json")));
-                self.dirty_all = true;
+                let rail = RailState::sample(Some(&self.drop_dir.join("signal-rail.json")));
+                self.dirty_all |= !rail.looks_like(&self.rail);
+                self.rail = rail;
             }
         }
         let (_, _, minute) = render::local_clock();
@@ -1168,8 +1179,7 @@ impl App {
             Key::TouchKey
                 if self.yubikey_available
                     && !self.auth_in_flight
-                    && !self.prompt.state.is_busy()
-                    && !self.prompt.state.is_locked_out(now) =>
+                    && !self.prompt.state.is_busy() =>
             {
                 self.drawer = DrawerMode::None;
                 self.spawn_greetd(None, true);
@@ -1200,6 +1210,7 @@ impl App {
                 Key::Submit => self.drawer = DrawerMode::None,
                 _ => {}
             }
+            self.share_session();
             self.dirty_all = true;
             return;
         }
@@ -1274,6 +1285,19 @@ impl App {
         }
     }
 
+    /// Hand the session picked now to a login under way: the picker stays
+    /// open while it waits, and what starts is what the screen shows.
+    fn share_session(&self) {
+        let chosen = self
+            .current_session()
+            .map(|s| {
+                let env = s.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                (s.exec.clone(), env)
+            })
+            .unwrap_or_else(|| (vec!["/bin/bash".into(), "-l".into()], vec![]));
+        *self.chosen.lock().unwrap_or_else(|e| e.into_inner()) = chosen;
+    }
+
     fn spawn_greetd(&mut self, password: Option<Zeroizing<Vec<u8>>>, touch_only: bool) {
         if self.auth_in_flight {
             return;
@@ -1292,20 +1316,23 @@ impl App {
         };
         let sock = self.greetd_sock.clone();
         let user = self.current_user().to_string();
-        let (cmd, env) = self
-            .current_session()
-            .map(|s| {
-                let env_vec = s.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
-                (s.exec.clone(), env_vec)
-            })
-            .unwrap_or_else(|| (vec!["/bin/bash".into(), "-l".into()], vec![]));
+        self.share_session();
+        let chosen = self.chosen.clone();
         let tx = self.greetd_tx.clone();
         let spawned = std::thread::Builder::new().name("greetd-auth".into()).spawn(move || {
             let live = tx.clone();
             let res = catch_unwind(AssertUnwindSafe(|| {
-                greetd::run_auth_flow(&sock, &user, password, touch_only, pw_rx, cmd, env, |ev| {
-                    let _ = live.send((attempt, ev));
-                });
+                greetd::run_auth_flow(
+                    &sock,
+                    &user,
+                    password,
+                    touch_only,
+                    pw_rx,
+                    || chosen.lock().map(|c| c.clone()).unwrap_or_else(|e| e.into_inner().clone()),
+                    |ev| {
+                        let _ = live.send((attempt, ev));
+                    },
+                );
             }));
             if res.is_err() {
                 let _ =
@@ -1332,8 +1359,7 @@ impl App {
             Some(HitTarget::TouchKey)
                 if self.yubikey_available
                     && !self.auth_in_flight
-                    && !self.prompt.state.is_busy()
-                    && !self.prompt.state.is_locked_out(now) =>
+                    && !self.prompt.state.is_busy() =>
             {
                 self.spawn_greetd(None, true);
             }
@@ -1362,6 +1388,7 @@ impl App {
             }
             Some(HitTarget::SessionRow(i)) if i < self.sessions.len() => {
                 self.session_idx = i;
+                self.share_session();
                 self.drawer = DrawerMode::None;
                 self.dirty_all = true;
             }
