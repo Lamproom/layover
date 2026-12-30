@@ -13,16 +13,6 @@ window.drawer switch:focus-visible {
   outline-offset: 1px;
 }
 window.drawer button.primary:focus-visible { outline-color: @ba_fg; }
-window.drawer switch {
-  background: @ba_well;
-  border: 1px solid @ba_idle;
-  box-shadow: none;
-}
-window.drawer switch > slider { background: @ba_idle; border-color: @ba_idle; box-shadow: none; }
-window.drawer switch:checked { background: @ba_accent; border-color: @ba_accent; }
-window.drawer switch:checked > slider { background: @ba_ink; border-color: @ba_ink; }
-window.drawer switch:disabled { background: transparent; border-style: dashed; opacity: 1; }
-window.drawer switch > image { color: transparent; }
 window.drawer entry > image { color: @ba_dim; }
 
 /* ---- cards ---- */
@@ -118,7 +108,7 @@ button.open {
   padding: 0;
   border-radius: 7px;
 }
-.thumb { background: #000; border-radius: 7px; }
+.thumb { background: @ba_well; border-radius: 7px; }
 .thumb.missing { background: @ba_well; }
 .big-thumb { border-radius: 10px; }
 .card.hack.out .thumb, .hack-line.out .thumb { opacity: 0.4; }
@@ -273,5 +263,5 @@ window.drawer.scale-large .menu-state { font-size: 16px; }
 
 /* The night light's level: amber, like the warmth it shows. */
 .warm-level trough { min-height: 6px; border-radius: 3px; background: alpha(@ba_fg, 0.12); }
-.warm-level block.filled { border-radius: 3px; background: #f0a040; }
+.warm-level block.filled { border-radius: 3px; background: @ba_burn; }
 .warm-level block.empty { background: transparent; }

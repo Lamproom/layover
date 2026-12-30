@@ -10,8 +10,9 @@ use gtk::subclass::prelude::*;
 use layover_core::board::Rail as RailMins;
 use std::cell::{Cell, RefCell};
 
-const HEIGHT: i32 = 80;
-const TRACK_Y: f32 = 26.0;
+/// Between the idle mark's label and the track, and the track and the labels.
+const ABOVE: f32 = 11.0;
+const BELOW: f32 = 14.0;
 
 mod imp {
     use super::*;
@@ -47,13 +48,20 @@ mod imp {
         fn measure(&self, o: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             match o {
                 gtk::Orientation::Horizontal => (120, 360, -1, -1),
-                _ => (HEIGHT, HEIGHT, -1, -1),
+                _ => {
+                    // From the font, which the scale and the theme change.
+                    let (label, line) = lines(&self.obj());
+                    let h = (label + ABOVE + BELOW + 3.0 * line).ceil() as i32;
+                    (h, h, -1, -1)
+                }
             }
         }
 
         fn snapshot(&self, snap: &gtk::Snapshot) {
             let w = self.obj();
             let width = w.width() as f32;
+            let (label, line) = lines(&w);
+            let track_y = label + ABOVE;
             let fg = w.color();
             let rgba =
                 |a: f32| gtk::gdk::RGBA::new(fg.red(), fg.green(), fg.blue(), fg.alpha() * a);
@@ -69,29 +77,29 @@ mod imp {
             let x_of = |m: u64| pad + span * (m as f32 / scale).min(1.0);
 
             // The track, and the part already idle.
-            let track = Rect::new(pad, TRACK_Y - 2.0, span, 4.0);
+            let track = Rect::new(pad, track_y - 2.0, span, 4.0);
             snap.append_color(&rgba(0.14), &track);
             let done = x_of(idle) - pad;
             if done > 0.0 {
-                let r = RoundedRect::from_rect(Rect::new(pad, TRACK_Y - 2.0, done, 4.0), 2.0);
+                let r = RoundedRect::from_rect(Rect::new(pad, track_y - 2.0, done, 4.0), 2.0);
                 snap.push_rounded_clip(&r);
-                snap.append_color(&accent, &Rect::new(pad, TRACK_Y - 2.0, done, 4.0));
+                snap.append_color(&accent, &Rect::new(pad, track_y - 2.0, done, 4.0));
                 snap.pop();
             }
 
             // Stations: rings at their minute. Lock and dark at the same
             // minute share one.
             let stops = stops(&rail);
-            dot(snap, pad, &dim, &hole, 5.0);
+            dot(snap, (pad, track_y), &dim, &hole, 5.0);
             for (m, _) in &stops {
                 let reached = idle >= *m && self.counting.get();
-                dot(snap, x_of(*m), if reached { &accent } else { &dim }, &hole, 7.0);
+                dot(snap, (x_of(*m), track_y), if reached { &accent } else { &dim }, &hole, 7.0);
             }
 
             // The idle mark and its label above the track.
             if idle > 0 {
                 let x = x_of(idle);
-                snap.append_color(&accent, &Rect::new(x - 1.0, TRACK_Y - 12.0, 2.0, 18.0));
+                snap.append_color(&accent, &Rect::new(x - 1.0, track_y - 12.0, 2.0, 18.0));
                 text(
                     snap,
                     &w,
@@ -106,17 +114,17 @@ mod imp {
             }
 
             // Labels under each stop: name, time, and how long until.
-            let below = TRACK_Y + 14.0;
-            text(snap, &w, "0m", pad - 4.0, below + 13.0, Align::Start, width, &dim, false);
+            let below = track_y + BELOW;
+            text(snap, &w, "0m", pad - 4.0, below + line, Align::Start, width, &dim, false);
             let n = stops.len();
             for (i, (m, name)) in stops.iter().enumerate() {
                 let x = x_of(*m);
                 let align = if i + 1 == n { Align::End } else { Align::Center };
                 let x = if i + 1 == n { width - pad + 4.0 } else { x };
                 text(snap, &w, name, x, below, align, width, &dim, false);
-                text(snap, &w, &mins(*m), x, below + 13.0, align, width, &fg, false);
+                text(snap, &w, &mins(*m), x, below + line, align, width, &fg, false);
                 let until = until(*m, idle, self.counting.get());
-                text(snap, &w, &until, x, below + 26.0, align, width, &dim, false);
+                text(snap, &w, &until, x, below + 2.0 * line, align, width, &dim, false);
             }
         }
     }
@@ -205,14 +213,20 @@ fn probe(w: &Rail, class: &str) -> gtk::gdk::RGBA {
     w.color()
 }
 
-fn dot(snap: &gtk::Snapshot, x: f32, color: &gtk::gdk::RGBA, hole: &gtk::gdk::RGBA, r: f32) {
-    let rect = Rect::new(x - r, TRACK_Y - r, 2.0 * r, 2.0 * r);
+fn dot(
+    snap: &gtk::Snapshot,
+    (x, y): (f32, f32),
+    color: &gtk::gdk::RGBA,
+    hole: &gtk::gdk::RGBA,
+    r: f32,
+) {
+    let rect = Rect::new(x - r, y - r, 2.0 * r, 2.0 * r);
     snap.push_rounded_clip(&RoundedRect::from_rect(rect, r));
     snap.append_color(color, &rect);
     snap.pop();
     let inner = r - 2.5;
     if inner > 0.0 {
-        let ir = Rect::new(x - inner, TRACK_Y - inner, 2.0 * inner, 2.0 * inner);
+        let ir = Rect::new(x - inner, y - inner, 2.0 * inner, 2.0 * inner);
         snap.push_rounded_clip(&RoundedRect::new(
             ir,
             Size::new(inner, inner),
@@ -223,6 +237,23 @@ fn dot(snap: &gtk::Snapshot, x: f32, color: &gtk::gdk::RGBA, hole: &gtk::gdk::RG
         snap.append_color(hole, &ir);
         snap.pop();
     }
+}
+
+/// The height of a line of the label's bold text, and of the text below.
+fn lines(w: &Rail) -> (f32, f32) {
+    let of = |bold| layout(w, "0hg", bold).pixel_size().1 as f32;
+    (of(true), of(false))
+}
+
+fn layout(w: &Rail, s: &str, bold: bool) -> gtk::pango::Layout {
+    let layout = w.create_pango_layout(Some(s));
+    let mut font = w.pango_context().font_description().unwrap_or_default();
+    font.set_size((font.size() as f64 * if bold { 0.8 } else { 0.72 }) as i32);
+    if bold {
+        font.set_weight(gtk::pango::Weight::Bold);
+    }
+    layout.set_font_description(Some(&font));
+    layout
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -237,13 +268,7 @@ fn text(
     color: &gtk::gdk::RGBA,
     bold: bool,
 ) {
-    let layout = w.create_pango_layout(Some(s));
-    let mut font = w.pango_context().font_description().unwrap_or_default();
-    font.set_size((font.size() as f64 * if bold { 0.8 } else { 0.72 }) as i32);
-    if bold {
-        font.set_weight(gtk::pango::Weight::Bold);
-    }
-    layout.set_font_description(Some(&font));
+    let layout = layout(w, s, bold);
     let (tw, _) = layout.pixel_size();
     let tw = tw as f32;
     let left = match align {
@@ -279,7 +304,6 @@ impl Rail {
         *r.imp().rail.borrow_mut() = rail.clone();
         r.imp().idle.set(idle);
         r.imp().counting.set(counting);
-        r.set_size_request(-1, HEIGHT);
         r
     }
 }
