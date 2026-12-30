@@ -277,6 +277,23 @@ fn minutes_before(s: &str, after: &str) -> Option<u32> {
     n.parse().ok()
 }
 
+/// Minutes in the span that ends right before `after`: `9m`, `1h 30m`.
+fn span_before(s: &str, after: &str) -> Option<u32> {
+    let head = &s[..s.find(after)?];
+    let mins = minutes_before(s, after)?;
+    let before = head.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end();
+    let hours = before.strip_suffix('h').map_or(Some(0), |h| {
+        let digits = h.len() - h.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        h[h.len() - digits..].parse().ok()
+    })?;
+    Some(hours * 60 + mins)
+}
+
+/// `9M`, `1H 30M`: what the board's STATUS column has room for.
+fn board_span(m: u32) -> String {
+    if m >= 60 { format!("{}H {:02}M", m / 60, m % 60) } else { format!("{m}M") }
+}
+
 /// A row's mood, which colors its STATUS column.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -338,7 +355,9 @@ pub fn read(feed: Feed, lamp: &LampLine) -> Reading {
                 let n = minutes_after(&lamp.text, " in ").map(|n| format!("IN {n}M"));
                 row(feed, "MEETING", n.unwrap_or_else(|| "SOON".into()), Tone::Busy)
             } else if lamp.has("in") {
-                let n = minutes_before(&lamp.text, "m left").map(|n| format!("{n}M LEFT"));
+                // "LEFT" only where it fits beside the time.
+                let n = span_before(&lamp.text, "m left")
+                    .map(|n| if n >= 60 { board_span(n) } else { format!("{n}M LEFT") });
                 row(feed, "IN A MEETING", n.unwrap_or_else(|| "NOW".into()), Tone::Busy)
             } else if lamp.has("next") {
                 let n = minutes_after(&lamp.text, " in ").map(|n| format!("IN {n}M"));
@@ -347,6 +366,10 @@ pub fn read(feed: Feed, lamp: &LampLine) -> Reading {
                 row(feed, "FOCUS BLOCK", "ON", Tone::Calm)
             } else if lamp.has("own") {
                 row(feed, "YOUR OWN TIME", "ON", Tone::Calm)
+            } else if lamp.has("away") {
+                row(feed, "AWAY", "QUIET", Tone::Quiet)
+            } else if lamp.has("quiet") {
+                row(feed, "CALENDAR", "QUIET", Tone::Quiet)
             } else if lamp.has("offline") {
                 row(feed, "CALENDAR", "OFFLINE", Tone::Quiet)
             } else {
@@ -532,6 +555,25 @@ mod tests {
     fn status(feed: Feed, name: &str) -> (String, String, Tone) {
         let r = read(feed, &lamp(name)).row.unwrap();
         (r.what, r.status, r.tone)
+    }
+
+    #[test]
+    fn a_long_meeting_and_quiet_time_are_told_as_they_are() {
+        let of = |class: &str, text: &str| {
+            let lamp =
+                parse_lamp(&format!(r#"{{"text":"{text}","class":[{class}],"tooltip":""}}"#))
+                    .unwrap();
+            let r = read(Feed::Timetable, &lamp).row.unwrap();
+            (r.what, r.status)
+        };
+        let is = |a: (String, String), what: &str, status: &str| {
+            assert_eq!((a.0.as_str(), a.1.as_str()), (what, status));
+        };
+        is(of("\"in\"", "Review · 1h 30m left  10:00"), "IN A MEETING", "1H 30M");
+        is(of("\"in\"", "Review 2 · 9m left  10:00"), "IN A MEETING", "9M LEFT");
+        is(of("\"in\"", "Phase 2 1h 05m left  10:00"), "IN A MEETING", "1H 05M");
+        is(of("\"quiet\",\"away\"", "PTO  10:00"), "AWAY", "QUIET");
+        is(of("\"quiet\"", "Quiet  10:00"), "CALENDAR", "QUIET");
     }
 
     #[test]
