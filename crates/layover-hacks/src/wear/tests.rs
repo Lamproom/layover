@@ -1,5 +1,6 @@
 use super::*;
 use crate::HACKS;
+use layover_core::config::Care;
 
 /// The GPU tests need an adapter (CI installs lavapipe). Skipping them is
 /// for a machine without one, and never for CI, where a skipped wear test
@@ -51,8 +52,57 @@ fn shards_cover_every_hack_once() {
     }
 }
 
+/// The wear key each hack last passed the whole test with. The test takes a
+/// GPU and most of an hour, so a push only checks this list, which needs
+/// neither: a hack that changed since must pass again to be on it.
+const PASSED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/wear-passed.txt");
+
+fn passed() -> std::collections::BTreeMap<String, String> {
+    std::fs::read_to_string(PASSED)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_once(' '))
+        .map(|(id, key)| (id.to_string(), key.trim().to_string()))
+        .collect()
+}
+
+/// Puts `ids`, which just passed, on the list, and takes off hacks that are
+/// gone.
+fn record(ids: &[&str]) {
+    let care = Care::default();
+    let mut list = passed();
+    for h in HACKS.iter().filter(|h| ids.contains(&h.id)) {
+        list.insert(h.id.into(), key(h, &care));
+    }
+    list.retain(|id, _| HACKS.iter().any(|h| h.id == id));
+    let mut text = String::from(
+        "# Written by the wear test (LAYOVER_WEAR_RECORD=1), never by hand:\n\
+         # each hack and the key it passed with.\n",
+    );
+    for (id, key) in &list {
+        text.push_str(&format!("{id} {key}\n"));
+    }
+    std::fs::write(PASSED, text).unwrap();
+}
+
+#[test]
+fn every_hack_passed_the_wear_test_as_it_is_now() {
+    let (care, list) = (Care::default(), passed());
+    let stale: Vec<&str> =
+        HACKS.iter().filter(|h| list.get(h.id) != Some(&key(h, &care))).map(|h| h.id).collect();
+    assert!(
+        stale.is_empty(),
+        "these changed since they last passed the wear test. On a machine with a GPU, run\n  \
+         LAYOVER_WEAR_RECORD=1 LAYOVER_WEAR_ONLY={} cargo test --release -p layover-hacks --lib \
+         every_hack_passes_the_wear_test\nand commit crates/layover-hacks/wear-passed.txt",
+        stale.join(",")
+    );
+}
+
 /// Rule five: every hack passes every run against the shipped budget.
-/// `LAYOVER_WEAR_ONLY=id,id` narrows it while working on one.
+/// `LAYOVER_WEAR_ONLY=id,id` narrows it while working on one, and
+/// `LAYOVER_WEAR_RECORD=1` puts what passed on the list above.
 #[test]
 fn every_hack_passes_the_wear_test() {
     let Some(gpu) = gpu() else { return };
@@ -61,6 +111,7 @@ fn every_hack_passes_the_wear_test() {
     let only = std::env::var("LAYOVER_WEAR_ONLY").unwrap_or_default();
     assert!(only.is_empty() || !crate::gpu::in_ci(), "LAYOVER_WEAR_ONLY skips hacks");
     let mut failed = Vec::new();
+    let mut good = Vec::new();
     let mut measured = 0;
     let began = std::time::Instant::now();
     for hack in shard(spec.as_deref()) {
@@ -68,6 +119,7 @@ fn every_hack_passes_the_wear_test() {
             continue;
         }
         let hack_began = std::time::Instant::now();
+        let failed_before = failed.len();
         for r in ci_runs() {
             let report = run(&gpu, hack, &care, &budget, &r).unwrap();
             eprintln!("{}", report.summary());
@@ -84,10 +136,16 @@ fn every_hack_passes_the_wear_test() {
             }
         }
         measured += 1;
+        if failed.len() == failed_before {
+            good.push(hack.id);
+        }
         eprintln!("{}: took {:.1}s", hack.id, hack_began.elapsed().as_secs_f32());
     }
     eprintln!("{measured} hacks in {:.0}s on {}", began.elapsed().as_secs_f32(), gpu.describe());
     assert!(measured > 0, "nothing was measured");
+    if std::env::var_os("LAYOVER_WEAR_RECORD").is_some() {
+        record(&good);
+    }
     assert!(failed.is_empty(), "hacks broke rule one:\n{}", failed.join("\n"));
 }
 

@@ -9,3 +9,16 @@ image = "docker/yard.Dockerfile"
 caches = ["target", ".yard-cargo"]
 outputs = [".yard-out"]
 places = ["hoarfrost", "spindrift", "whiteout", "here"]
+
+# The whole wear test on the desk's GPU, most of a quarter of an hour. A push
+# only checks that every hack passed as it is now (wear-passed.txt); this
+# catches what a hack's key can't see: a driver, wgpu or a compiler that draws
+# it differently.
+[task.layover-wear]
+label = "layover wear test"
+dir = "."
+heavy = true
+schedule = "03:00"
+timeout = "1h"
+errors = ["rust", "generic"]
+steps = ["cargo test --release --locked -p layover-hacks --lib every_hack_passes_the_wear_test -- --nocapture"]
