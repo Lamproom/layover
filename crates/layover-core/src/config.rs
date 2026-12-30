@@ -668,22 +668,38 @@ impl Config {
         };
         let mut good = toml::Table::new();
         let mut problems = Vec::new();
+        let mut left = Vec::new();
         for (section, value) in table {
             let toml::Value::Table(keys) = value else {
                 problems.push(format!("{section}: not a section Layover knows"));
                 continue;
             };
-            for (key, value) in keys {
+            left.extend(keys.into_iter().map(|(key, value)| (section.clone(), key, value)));
+        }
+        // A key may need a later one (`from = "sunset"` needs `warm.place`):
+        // go again while that lets another in.
+        loop {
+            let before = left.len();
+            let mut refused = Vec::new();
+            left.retain(|(section, key, value)| {
                 let mut with = good.clone();
                 with.entry(section.clone())
                     .or_insert_with(|| toml::Value::Table(Default::default()))
                     .as_table_mut()
                     .expect("sections are tables")
-                    .insert(key.clone(), value);
+                    .insert(key.clone(), value.clone());
                 match parse(&with) {
                     Ok(_) => good = with,
-                    Err(e) => problems.push(format!("{section}.{key}: {}", first(e))),
+                    Err(e) => {
+                        refused.push(format!("{section}.{key}: {}", first(e)));
+                        return true;
+                    }
                 }
+                false
+            });
+            if left.is_empty() || left.len() == before {
+                problems.extend(refused);
+                break;
             }
         }
         (parse(&good).unwrap_or_default(), problems)
@@ -1119,6 +1135,13 @@ mod tests {
         for k in ["line.dark", "care.max_drive", "power.fsp", "nope.x"] {
             assert!(keys.contains(&k), "{k} in {problems:?}");
         }
+        // A key that needs a later one is not lost with the broken one.
+        let (cfg, problems) = Config::salvage(
+            "[brightness]\nfrom = \"sunset\"\n[warm]\nfrom = \"sunset\"\nplace = [30.27, -97.74]\nfade = \"soon\"",
+        );
+        assert_eq!(cfg.brightness.from, Some(crate::warm::At::Sunset));
+        assert_eq!(cfg.warm.from, crate::warm::At::Sunset);
+        assert_eq!(problems.len(), 1, "{problems:?}");
         let (cfg, problems) = Config::salvage("[line\nsaver =");
         assert_eq!(cfg, Config::default());
         assert_eq!(problems.len(), 1);
