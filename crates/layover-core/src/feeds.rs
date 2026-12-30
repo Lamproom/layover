@@ -390,6 +390,9 @@ pub fn read(feed: Feed, lamp: &LampLine) -> Reading {
             } else if lamp.has("running") {
                 let tasks = n.map(|n| format!("{n} TASKS")).unwrap_or_else(|| "TASK".into());
                 row(feed, tasks, "RUNNING", Tone::Calm)
+            } else if lamp.has("overdue") {
+                // A scheduled run that did not happen, or a file it can't read.
+                row(feed, "BUILDS", "CHECK", Tone::Busy)
             } else if lamp.has("ok") {
                 row(feed, builds, "OK", Tone::Calm)
             } else if lamp.has("offline") {
@@ -623,6 +626,11 @@ mod tests {
         assert_eq!(b.row.unwrap().what, "2 BUILDS");
         assert_eq!(status(Feed::Switchyard, "yard-failed").1, "FAILED");
         assert_eq!(status(Feed::Switchyard, "yard-idle").1, "ALL QUIET");
+        let missed = read(
+            Feed::Switchyard,
+            &LampLine { classes: vec!["overdue".into()], ..lamp("yard-idle") },
+        );
+        assert_eq!(missed.row.unwrap().status, "CHECK");
     }
 
     #[test]
