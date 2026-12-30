@@ -70,7 +70,7 @@ Usage:
   layover toggle [--center]      open or close the drawer from the clicked moon
   layover show [--center]        open the drawer
   layover menu [--center]        the quick menu: holds, start, Audition (the lamp's right click)
-  layover status                 what the idle line is doing, and why (exits 1 when the
+  layover status [--json]        what the idle line is doing, and why (exits 1 when the
                                  daemon isn't running)
   layover now                    start the saver now
   layover stop                   stop the saver
@@ -84,7 +84,7 @@ Usage:
   layover release                end a hold
   layover warm off|on            turn the night light off until morning, or back on
   layover check                  check the config and list every value looser than shipped
-  layover doctor                 check the setup: the daemon, the compositor, Vulkan,
+  layover doctor [--json]        check the setup: the daemon, the compositor, Vulkan,
                                  PipeWire, the lock, waybar and the drawer
   layover hacks                  list the hacks (* in the rotation, ** starred)
   layover rotation <id> never|sometimes|often
@@ -195,8 +195,14 @@ fn run(args: &[String]) -> Result<i32> {
         }
         "bar" => bar(),
         "status" => {
+            let json = !rest.is_empty();
             match ask(&Request::Status) {
+                Ok(lamp) if json => println!("{}", lamp.to_line()),
                 Ok(lamp) => println!("{}", lamp.tooltip),
+                Err(_) if json && connect().is_err() => {
+                    println!("{}", Lamp::off().to_line());
+                    return Ok(1);
+                }
                 Err(_) if connect().is_err() => {
                     println!("{}", Lamp::off().tooltip);
                     println!(
@@ -293,8 +299,12 @@ fn run(args: &[String]) -> Result<i32> {
         #[cfg(target_os = "linux")]
         "doctor" => {
             let checks = doctor::checks();
-            for c in &checks {
-                println!("{}", c.line());
+            if rest.is_empty() {
+                for c in &checks {
+                    println!("{}", c.line());
+                }
+            } else {
+                println!("{}", layover_core::doctor::json(&checks));
             }
             Ok(if layover_core::doctor::failed(&checks) { 1 } else { 0 })
         }
@@ -347,8 +357,10 @@ fn run(args: &[String]) -> Result<i32> {
 /// Refuse arguments a command doesn't take, so a typo is not ignored.
 fn check_args(cmd: &str, rest: &[String]) -> Result<()> {
     let (most, flags): (usize, &[&str]) = match cmd {
-        "daemon" | "bar" | "status" | "now" | "stop" | "release" | "check" | "doctor" | "hacks"
-        | "sync-greeter" => (0, &[]),
+        "daemon" | "bar" | "now" | "stop" | "release" | "check" | "hacks" | "sync-greeter" => {
+            (0, &[])
+        }
+        "status" | "doctor" => (1, &["--json"]),
         "lock" => (0, &[]),
         "toggle" | "show" | "menu" => (1, &["--center"]),
         "hold" | "next" | "warm" => (1, &[]),
@@ -391,7 +403,10 @@ fn dark_alone(delay: Duration) -> Result<()> {
         );
     }
     std::thread::sleep(delay);
-    wayland::power_off()
+    match wayland::power_off() {
+        Err(_) if dark::niri_here() => dark::niri_power(false).context("asking niri"),
+        done => done,
+    }
 }
 
 /// What Windows asks of a screensaver, if this is it: `/s` shows the
@@ -424,16 +439,9 @@ fn screensaver_args(cmd: &str, rest: &[String]) -> Result<Option<i32>> {
     }
 }
 
-/// The daemon, on as much of the config as can be used: a typo must not cost
-/// the saver, the lock and the dark.
 #[cfg(target_os = "linux")]
 fn daemon_cmd() -> Result<i32> {
-    let (mut cfg, mut problems) = Config::load_or_salvage(&paths::config_file());
-    if let Err(e) = layover_hacks::run_order(&cfg.saver) {
-        problems.push(format!("[saver] {e}"));
-        cfg.saver = Default::default();
-    }
-    daemon::run(cfg, problems).inspect_err(|e| log::log(&format!("the daemon ended: {e:#}")))?;
+    daemon::run().inspect_err(|e| log::log(&format!("the daemon ended: {e:#}")))?;
     Ok(0)
 }
 
@@ -895,6 +903,8 @@ mod tests {
         assert!(check_args("now", &args(&["please"])).is_err());
         assert!(check_args("toggle", &args(&["--center"])).is_ok());
         assert!(check_args("toggle", &args(&["--centre"])).is_err());
+        assert!(check_args("doctor", &args(&["--json"])).is_ok());
+        assert!(check_args("status", &args(&["--jsn"])).is_err());
         assert!(check_args("hold", &args(&["-15m"])).is_ok());
         assert!(check_args("hold", &args(&["1h", "2h"])).is_err());
         assert!(check_args("wear", &args(&["starfield", "--minutes", "1"])).is_ok());

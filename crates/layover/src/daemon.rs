@@ -4,6 +4,7 @@
 //! what happens when belong in the model, with a test.
 
 use crate::dark;
+use crate::greeter_sync;
 use crate::log::log;
 use crate::looker::{self, LockPids, Look};
 use crate::wayland::{self, Screens};
@@ -37,6 +38,11 @@ pub enum Msg {
     /// The idle probe fired: no input for `wayland::PROBE_SECS`.
     IdleProbe,
     Resumed,
+    /// The compositor's own idle began or ended ([`Event::Quiet`]).
+    Quiet(bool),
+    /// Something asked for the screen to stay on (its name), or its
+    /// connection closed (None), by connection.
+    Inhibit(u64, Option<String>),
     WaylandGone(String),
     Request(Request, Sender<Reply>),
     /// A lamp subscriber, with an id for when it goes.
@@ -97,6 +103,9 @@ const HOLDS_EVERY: Duration = Duration::from_secs(30);
 /// How often the picture source is looked at while healthy or unconfigured.
 const PICTURES_EVERY: Duration = Duration::from_secs(30 * 60);
 
+/// How often the log is trimmed and the greeter's copy looked over.
+const CHORES_EVERY: Duration = Duration::from_secs(30);
+
 /// How long a saver told to stop gets before it is killed.
 const STOP_WAIT: Duration = Duration::from_secs(3);
 
@@ -108,8 +117,18 @@ pub const ALREADY_RUNNING: i32 = 75;
 
 struct Daemon {
     cfg: Config,
+    /// `layover.toml` as last read, and as last seen while it settles.
+    cfg_read: Stamp,
+    cfg_seen: Stamp,
     model: Model,
     screens: Screens,
+    /// The compositor offers gamma control.
+    gamma: bool,
+    /// Lineside's picker is being watched for.
+    picker_watched: bool,
+    /// Who asked for the screen to stay on, by connection.
+    inhibits: BTreeMap<u64, String>,
+    greeter: Sender<greeter_sync::Sync>,
     /// Seconds since boot when the daemon started, suspend included.
     started: u64,
     exe: SelfExe,
@@ -133,7 +152,6 @@ struct Daemon {
     watchers: Vec<(u64, Sender<String>)>,
     last_lamp: Option<Lamp>,
     tx: Sender<Msg>,
-    warned_no_power: bool,
     /// Layover turned the outputs off (standby, or a black that fell back
     /// to it), or found them off at start: waking must turn them on.
     powered_off: bool,
@@ -152,7 +170,7 @@ struct Daemon {
     /// Whether the picture folder had pictures when it was last looked at.
     pictures: bool,
     /// The `[saver]` the thread that looks works from.
-    pictures_cfg: std::sync::Arc<std::sync::Mutex<layover_core::config::Saver>>,
+    pictures_cfg: Sender<layover_core::config::Saver>,
     /// Each hack's wear key under this config: a wear test of another shader,
     /// renderer or care is stale.
     wear_keys: BTreeMap<&'static str, String>,
@@ -188,6 +206,84 @@ fn boot_secs() -> u64 {
         libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts);
         ts.tv_sec as u64
     }
+}
+
+/// When a file was last changed and how long it is; None without one.
+type Stamp = Option<(std::time::SystemTime, u64)>;
+
+fn stamp(path: &std::path::Path) -> Stamp {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+fn wall_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
+}
+
+/// As much of the config as can be used, and what can't: a typo must not
+/// cost the saver, the lock and the dark.
+fn load_config() -> (Config, Vec<String>) {
+    let (mut cfg, mut problems) = Config::load_or_salvage(&paths::config_file());
+    if let Err(e) = layover_hacks::run_order(&cfg.saver) {
+        problems.push(format!("[saver] {e}"));
+        cfg.saver = Default::default();
+    }
+    (cfg, problems)
+}
+
+/// Says in the log what this config and this compositor mean together.
+fn log_config(cfg: &Config, problems: &[String], idle: wayland::Idle, gamma: bool, power: bool) {
+    for p in problems {
+        log(&format!("config: {p}; that setting is not used"));
+    }
+    match idle {
+        wayland::Idle::Input => {}
+        wayland::Idle::OldProtocol => log(
+            "the compositor has ext-idle-notify version 1 only: every idle inhibitor holds the line, holds.ignore can't apply",
+        ),
+        wayland::Idle::NoHyprland => log(
+            "no Hyprland socket to read idle inhibitors from: every idle inhibitor holds the line, holds.ignore can't apply",
+        ),
+    }
+    let black = cfg.line.dark_with == DarkWith::Black;
+    if black && !gamma {
+        log(
+            "line.dark_with is \"black\" but the compositor has no wlr-gamma-control: the dark turns the screens off instead",
+        );
+    }
+    if !power && !(black && gamma) {
+        if !cfg.line.dark_command.is_empty() {
+            log("no wlr-output-power-management: using line.dark_command and line.wake_command");
+        } else if !black && dark::niri_here() {
+            log("no wlr-output-power-management: asking niri to turn the screens off");
+        } else {
+            log(
+                "the compositor has no wlr-output-power-management and line.dark_command is empty: Layover can't turn the screens off",
+            );
+        }
+    }
+    if cfg.warm.enabled && !gamma {
+        log("the compositor has no wlr-gamma-control: the night light can't warm the screens");
+    }
+    for l in cfg.loosened() {
+        log(&format!("looser than shipped: {l}"));
+    }
+    for n in cfg.notes().into_iter().chain(layover_hacks::unknown_ids(&cfg.saver)) {
+        log(&format!("note: {n}"));
+    }
+}
+
+/// The lamp's line about a config that is only partly used.
+fn config_trouble(problems: &[String]) -> Option<String> {
+    let first = problems.first()?;
+    let more = match problems.len() {
+        1 => String::new(),
+        n => format!(" (and {} more)", n - 1),
+    };
+    Some(format!("Part of layover.toml is not used: {first}{more}. `layover check` lists it."))
 }
 
 /// This program, as it was when it started. An upgrade replaces the file
@@ -228,9 +324,10 @@ impl SelfExe {
     }
 }
 
-/// Runs the daemon. `problems` is what was wrong with the config, when only
-/// part of it could be used.
-pub fn run(cfg: Config, problems: Vec<String>) -> Result<()> {
+/// Runs the daemon.
+pub fn run() -> Result<()> {
+    let cfg_read = stamp(&paths::config_file());
+    let (cfg, problems) = load_config();
     let socket = paths::socket();
     if let Some(dir) = socket.parent() {
         use std::os::unix::fs::DirBuilderExt;
@@ -253,67 +350,22 @@ pub fn run(cfg: Config, problems: Vec<String>) -> Result<()> {
     let (screens, offer) = wayland::start(&cfg, tx.clone())?;
 
     log(&format!("started: {} · {}", crate::VERSION, cfg.summary()));
-    for p in &problems {
-        log(&format!("config: {p}; that setting is not used"));
-    }
-    match offer.idle {
-        wayland::Idle::Input => {}
-        wayland::Idle::OldProtocol => log(
-            "the compositor has ext-idle-notify version 1 only: every idle inhibitor holds the line, holds.ignore can't apply",
-        ),
-        wayland::Idle::NoHyprland => log(
-            "no Hyprland socket to read idle inhibitors from: every idle inhibitor holds the line, holds.ignore can't apply",
-        ),
-    }
-    if cfg.line.dark_with == DarkWith::Black && !offer.gamma {
-        log(
-            "line.dark_with is \"black\" but the compositor has no wlr-gamma-control: the dark turns the screens off instead",
-        );
-    }
-    if !offer.output_power {
-        if cfg.line.dark_command.is_empty() {
-            log(
-                "the compositor has no wlr-output-power-management and line.dark_command is empty: Layover can't turn the screens off",
-            );
-        } else {
-            log("no wlr-output-power-management: using line.dark_command and line.wake_command");
-        }
-    }
-    for l in cfg.loosened() {
-        log(&format!("looser than shipped: {l}"));
-    }
-    for n in cfg.notes() {
-        log(&format!("note: {n}"));
-    }
+    log_config(&cfg, &problems, offer.idle, offer.gamma, offer.output_power);
 
     spawn_listener(listener, tx.clone());
     let feeds = crate::feeds::Manager::start(&cfg.feeds, &tx);
-    crate::logind::start(&cfg, tx.clone());
+    crate::logind::start(tx.clone());
     let lock = LockPids::default();
     let ask = looker::start(&cfg, lock.clone(), tx.clone());
-    for u in layover_hacks::unknown_ids(&cfg.saver) {
-        log(&format!("note: {u}"));
-    }
     let rotation =
         layover_hacks::run_order_with(&cfg.saver, false).map_err(|e| anyhow::anyhow!(e))?;
-    let pictures_cfg = std::sync::Arc::new(std::sync::Mutex::new(cfg.saver.clone()));
-    watch_pictures(pictures_cfg.clone(), tx.clone());
-    let started_wall = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or_default();
+    let pictures_cfg = watch_pictures(cfg.saver.clone(), tx.clone());
     let warm = crate::nightlight::NightLight::new(&cfg.warm, offer.gamma);
-    if cfg.warm.enabled {
-        if offer.gamma {
-            crate::nightlight::watch_picker(tx.clone());
-        } else {
-            log("the compositor has no wlr-gamma-control: the night light can't warm the screens");
-        }
+    let picker_watched = cfg.warm.enabled && offer.gamma;
+    if picker_watched {
+        crate::nightlight::watch_picker(tx.clone());
     }
-    let wear_keys: BTreeMap<&'static str, String> = layover_hacks::HACKS
-        .iter()
-        .map(|h| (h.id, layover_hacks::wear::key(h, &cfg.care)))
-        .collect();
+    let wear_keys = wear_keys(&cfg.care);
     let hack_views = build_hack_views(&cfg.saver, &wear_keys);
     let mut d = Daemon {
         wear_keys,
@@ -321,7 +373,13 @@ pub fn run(cfg: Config, problems: Vec<String>) -> Result<()> {
         feeds,
         model: Model::new(&cfg),
         cfg,
+        cfg_read,
+        cfg_seen: cfg_read,
         screens,
+        gamma: offer.gamma,
+        picker_watched,
+        inhibits: BTreeMap::new(),
+        greeter: greeter_sync::start(),
         started: boot_secs(),
         exe: SelfExe::new()?,
         ask,
@@ -337,7 +395,6 @@ pub fn run(cfg: Config, problems: Vec<String>) -> Result<()> {
         watchers: Vec::new(),
         last_lamp: None,
         tx,
-        warned_no_power: false,
         powered_off: offer.all_off,
         warned_no_black: false,
         boards: Vec::new(),
@@ -345,7 +402,7 @@ pub fn run(cfg: Config, problems: Vec<String>) -> Result<()> {
         pending_board: None,
         board_started: None,
         saver_started: None,
-        started_wall,
+        started_wall: wall_secs(),
         rotation,
         pictures: false,
         pictures_cfg,
@@ -360,26 +417,14 @@ pub fn run(cfg: Config, problems: Vec<String>) -> Result<()> {
         last_line: String::new(),
         warm,
     };
-    if let Some(first) = problems.first() {
-        let more = match problems.len() {
-            1 => String::new(),
-            n => format!(" (and {} more)", n - 1),
-        };
-        d.model.set_trouble(
-            "config",
-            Some(format!(
-                "Part of layover.toml is not used: {first}{more}. `layover check` lists it."
-            )),
-        );
-    }
+    d.model.set_unseen(offer.idle == wayland::Idle::NoHyprland);
+    d.model.set_trouble("config", config_trouble(&problems));
     if offer.all_off {
         log("the screens were off when Layover started");
         d.step(Event::FoundDark);
     }
     d.look(Look::Lock);
-    if let Err(e) = crate::greeter_sync::sync_all(&d.cfg, d.readings.get(&Feed::Switchyard)) {
-        log(&format!("greeter sync: {e:#}"));
-    }
+    d.sync_greeter();
     d.serve(rx)
 }
 
@@ -401,6 +446,13 @@ impl Daemon {
 
     fn looked(&mut self, fresh: bool, look: Look, holds: Option<HoldSnapshot>, locked: bool) {
         let holds = holds.map(|mut h| {
+            if self.cfg.holds.inhibitors {
+                for app in self.inhibits.values() {
+                    if !self.cfg.holds.ignore.contains(app) && !h.inhibitors.contains(app) {
+                        h.inhibitors.push(app.clone());
+                    }
+                }
+            }
             h.on_air = self.desk.on_air;
             h.meeting_soon = self.desk.meeting_soon;
             h
@@ -439,7 +491,7 @@ impl Daemon {
 
     fn serve(&mut self, rx: Receiver<Msg>) -> Result<()> {
         let mut next_tick = Instant::now() + TICK;
-        let mut next_greeter_sync = Instant::now() + Duration::from_secs(30);
+        let mut next_chores = Instant::now() + CHORES_EVERY;
         // Before the first wait, which can last a whole tick: at night the
         // screens are clear until this is sent.
         self.step_warm();
@@ -490,17 +542,102 @@ impl Daemon {
                     // SAFETY: plain signal to our own child.
                     unsafe { libc::kill(pid as i32, libc::SIGKILL) };
                 }
-                if Instant::now() >= next_greeter_sync {
-                    next_greeter_sync = Instant::now() + Duration::from_secs(30);
-                    let _ = crate::greeter_sync::sync_all(
-                        &self.cfg,
-                        self.readings.get(&Feed::Switchyard),
-                    );
+                self.set_clock();
+                self.watch_config();
+                if Instant::now() >= next_chores {
+                    next_chores = Instant::now() + CHORES_EVERY;
+                    self.sync_greeter();
+                    crate::log::trim();
                 }
             }
             self.step_warm();
             self.publish();
         }
+    }
+
+    /// The clock can jump (time sync after boot, a wrong clock put right):
+    /// keep the history's hours on the wall's.
+    fn set_clock(&mut self) {
+        let started = wall_secs().saturating_sub(self.now());
+        if started.abs_diff(self.started_wall) > 2 {
+            self.started_wall = started;
+        }
+    }
+
+    fn yard(&self) -> Option<Reading> {
+        self.readings.get(&Feed::Switchyard).filter(|_| self.reads(Feed::Switchyard)).cloned()
+    }
+
+    fn sync_greeter(&self) {
+        let _ = self.greeter.send(greeter_sync::Sync::All(Box::new(self.cfg.clone()), self.yard()));
+    }
+
+    /// Take a changed `layover.toml` once it has stopped changing and
+    /// someone is at the desk: nothing that runs is pulled away.
+    fn watch_config(&mut self) {
+        let now = stamp(&paths::config_file());
+        let settled = std::mem::replace(&mut self.cfg_seen, now) == now;
+        if now == self.cfg_read
+            || !settled
+            || self.model.phase() != Phase::Active
+            || self.model.locked()
+            || self.model.locking()
+            || self.saver_pid.is_some()
+        {
+            return;
+        }
+        self.cfg_read = now;
+        let (cfg, problems) = load_config();
+        self.model.set_trouble("config", config_trouble(&problems));
+        if cfg == self.cfg {
+            for p in &problems {
+                log(&format!("config: {p}; that setting is not used"));
+            }
+            return;
+        }
+        self.take_config(cfg, &problems);
+    }
+
+    fn take_config(&mut self, cfg: Config, problems: &[String]) {
+        log(&format!("layover.toml changed: {}", cfg.summary()));
+        let old = std::mem::replace(&mut self.cfg, cfg);
+        let cfg = &self.cfg;
+        self.model.set_config(cfg);
+        let idle = self.screens.arm(cfg);
+        self.model.set_unseen(idle == wayland::Idle::NoHyprland);
+        log_config(cfg, problems, idle, self.gamma, self.screens.has_power());
+        self.warned_no_black = false;
+        if cfg.holds != old.holds || cfg.line.lock_command != old.line.lock_command {
+            // The old one ends once it has answered what it was asked.
+            self.ask = looker::start(cfg, self.lock.clone(), self.tx.clone());
+        }
+        if cfg.feeds != old.feeds {
+            self.feeds.set_config(&cfg.feeds);
+        }
+        if cfg.warm != old.warm {
+            if self.warm.set_config(&cfg.warm) {
+                self.screens.tint(None);
+            }
+            if cfg.warm.enabled && self.gamma && !self.picker_watched {
+                self.picker_watched = true;
+                crate::nightlight::watch_picker(self.tx.clone());
+            }
+        }
+        if cfg.care != old.care {
+            self.wear_keys = wear_keys(&cfg.care);
+        }
+        if cfg.saver != old.saver {
+            let _ = self.pictures_cfg.send(cfg.saver.clone());
+        }
+        self.hack_views = build_hack_views(&self.cfg.saver, &self.wear_keys);
+        self.refresh_rotation();
+        self.recompute_desk();
+        self.sync_greeter();
+    }
+
+    /// Whether the config wants `feed` read.
+    fn reads(&self, feed: Feed) -> bool {
+        !self.cfg.feeds.command(feed).is_empty()
     }
 
     /// Move the night light along and send the screens' color when it
@@ -539,10 +676,14 @@ impl Daemon {
                 self.step(Event::LockFailed { why });
             }
             Msg::Unlocked => self.step(Event::LockSeen { locked: false }),
+            Msg::LockAsked if !crate::logind::answers_lock(&self.cfg) => {}
             Msg::LockAsked => {
                 log("logind asked for the lock");
                 self.recheck_lock();
                 self.step(Event::LockAsked { by: "logind" });
+            }
+            Msg::Sleep(done) if !crate::logind::locks_sleep(&self.cfg) => {
+                let _ = done.send(());
             }
             Msg::Sleep(done) => {
                 log("the machine is going to sleep");
@@ -574,7 +715,28 @@ impl Daemon {
                     self.black_fell_back(
                         "an output refused the black (another program holds its gamma)",
                     );
-                    self.standby(false);
+                    let done = self.standby(false);
+                    self.darkened(done);
+                }
+            }
+            Msg::Quiet(on) => self.step(Event::Quiet { on }),
+            Msg::Inhibit(id, app) => {
+                let what = app.as_deref().or(self.inhibits.get(&id).map(String::as_str));
+                log(&format!(
+                    "{} {} the screen on",
+                    what.unwrap_or("an app"),
+                    if app.is_some() { "keeps" } else { "no longer keeps" }
+                ));
+                match app {
+                    Some(app) => self.inhibits.insert(id, app),
+                    None => self.inhibits.remove(&id),
+                };
+                // A station that waited for it needn't wait for the next look.
+                if self.retry_at.is_some() {
+                    self.retry_at = Some(self.now());
+                }
+                if !self.boards_open.is_empty() {
+                    self.look(Look::Board);
                 }
             }
             Msg::Picking(on) => self.warm.set_picking(on),
@@ -665,6 +827,7 @@ impl Daemon {
                     | Request::Watch
                     | Request::Board
                     | Request::Line
+                    | Request::Inhibit { .. }
                     | Request::Audition => None,
                     Request::Rotation { .. }
                     | Request::Next { .. }
@@ -748,9 +911,6 @@ impl Daemon {
                 self.recompute_desk();
             }
             Msg::Feed(feed, reading, from_gantry) => {
-                if self.cfg.feeds.command(feed).is_empty() {
-                    return Ok(());
-                }
                 if from_gantry != self.feeds.is_gantry() {
                     return Ok(());
                 }
@@ -766,7 +926,7 @@ impl Daemon {
                     }
                 }
                 if feed == Feed::Switchyard {
-                    let _ = crate::greeter_sync::sync_signal_rail(self.readings.get(&feed));
+                    let _ = self.greeter.send(greeter_sync::Sync::Rail(self.yard()));
                 }
                 self.recompute_desk();
             }
@@ -869,9 +1029,7 @@ impl Daemon {
             .map_err(|e| anyhow::anyhow!(e))?;
         config_edit::write(&path, &text)?;
         log(&format!("rotation: {id} {}", weight.as_str()));
-        if let Ok(mut c) = self.pictures_cfg.lock() {
-            *c = cfg.saver.clone();
-        }
+        let _ = self.pictures_cfg.send(cfg.saver.clone());
         self.cfg.saver = cfg.saver;
         self.hack_views = build_hack_views(&self.cfg.saver, &self.wear_keys);
         self.next_at %= rotation.len().max(1);
@@ -955,7 +1113,15 @@ impl Daemon {
     }
 
     fn recompute_desk(&mut self) {
-        let desk = feeds::desk(&self.readings, self.cfg.feeds.cheap);
+        // Kept for every feed, so one turned on later shows at once: Gantry
+        // only sends what changes.
+        let read: BTreeMap<_, _> = self
+            .readings
+            .iter()
+            .filter(|(f, _)| self.reads(**f))
+            .map(|(f, r)| (*f, r.clone()))
+            .collect();
+        let desk = feeds::desk(&read, self.cfg.feeds.cheap);
         if desk.cheap != self.desk.cheap {
             log(&match &desk.cheap {
                 Some(why) => format!("cheap mode: {why}"),
@@ -1009,32 +1175,47 @@ impl Daemon {
                 } else {
                     "screens off"
                 });
-                self.power(false);
+                let done = self.power(false);
+                self.darkened(done);
             }
             Effect::ScreensOn => {
                 log("screens on");
-                self.power(true);
+                if let Err(why) = self.power(true) {
+                    log(&format!("can't turn the screens on: {why}"));
+                }
             }
             Effect::Retry { after } => self.retry_at = Some(self.now() + after),
         }
     }
 
-    /// Darken or wake the screens the way `line.dark_with` says.
-    fn power(&mut self, on: bool) {
+    /// Tell the model how a dark went: one that failed must not count as dark.
+    fn darkened(&mut self, done: Result<(), String>) {
+        match done {
+            Ok(()) => self.model.set_trouble("power", None),
+            Err(why) => {
+                log(&format!("the screens stay lit: {why}"));
+                self.step(Event::DarkFailed { why });
+            }
+        }
+    }
+
+    /// Darken or wake the screens the way `line.dark_with` says, or say why
+    /// nothing can.
+    fn power(&mut self, on: bool) -> Result<(), String> {
         if self.cfg.line.dark_with == DarkWith::Black {
             if self.screens.black(!on) {
                 // A standby from before (a fallback, or the screens found
                 // off at start) still needs the outputs turned back on.
                 if on && self.powered_off {
-                    self.standby(true);
+                    return self.standby(true);
                 }
-                return;
+                return Ok(());
             }
             if !on {
                 self.black_fell_back("the compositor has no wlr-gamma-control");
             }
         }
-        self.standby(on);
+        self.standby(on)
     }
 
     /// Log, once per daemon, that a black dark turned the screens off.
@@ -1045,21 +1226,34 @@ impl Daemon {
         }
     }
 
-    /// Turn every output's power off or on, or run the dark or wake command.
-    fn standby(&mut self, on: bool) {
-        self.powered_off = !on;
-        if self.screens.set(on) {
-            return;
-        }
-        let cmd = if on { &self.cfg.line.wake_command } else { &self.cfg.line.dark_command };
-        if cmd.is_empty() {
-            if !self.warned_no_power {
-                log("can't switch the screens: no output power management and no command set");
-                self.warned_no_power = true;
+    /// Turn every output's power off or on, or run the dark or wake command,
+    /// or ask niri (never where the dark is black: that says the monitor
+    /// must not go to standby).
+    fn standby(&mut self, on: bool) -> Result<(), String> {
+        // Whatever stays lit has nothing to be woken from.
+        let was_off = std::mem::replace(&mut self.powered_off, false);
+        let line = &self.cfg.line;
+        if !self.screens.set(on) {
+            let (cmd, what) = if on {
+                (&line.wake_command, "wake_command")
+            } else {
+                (&line.dark_command, "dark_command")
+            };
+            if !cmd.is_empty() {
+                spawn_detached(cmd)
+                    .map_err(|e| format!("line.{what} (`{}`) can't run: {e}", cmd[0]))?;
+            } else if line.dark_with != DarkWith::Black && dark::niri_here() {
+                dark::niri_power(on).map_err(|e| format!("niri can't be asked: {e}"))?;
+            } else if !on {
+                return Err("the compositor has no output power management and \
+                            line.dark_command is empty"
+                    .into());
+            } else if was_off {
+                return Err("line.wake_command is empty".into());
             }
-            return;
         }
-        spawn_detached(cmd, if on { "wake" } else { "dark" });
+        self.powered_off = !on;
+        Ok(())
     }
 
     fn start_saver(&mut self) {
@@ -1243,8 +1437,8 @@ fn describe_holds(h: &HoldSnapshot, locked: bool) -> String {
 }
 
 /// Run a program and forget it, in its own session.
-fn spawn_detached(cmd: &[String], what: &str) {
-    let Some((prog, args)) = cmd.split_first() else { return };
+pub(crate) fn spawn_detached(cmd: &[String]) -> std::io::Result<()> {
+    let Some((prog, args)) = cmd.split_first() else { return Ok(()) };
     let path = crate::feeds::resolve(prog).unwrap_or_else(|| prog.into());
     let mut c = Command::new(path);
     c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -1255,14 +1449,16 @@ fn spawn_detached(cmd: &[String], what: &str) {
             Ok(())
         });
     }
-    match c.spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-        Err(e) => log(&format!("can't run the {what} command `{prog}`: {e}")),
-    }
+    let mut child = c.spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// Each hack's wear key under this care.
+fn wear_keys(care: &layover_core::config::Care) -> BTreeMap<&'static str, String> {
+    layover_hacks::HACKS.iter().map(|h| (h.id, layover_hacks::wear::key(h, care))).collect()
 }
 
 fn build_hack_views(
@@ -1288,18 +1484,16 @@ fn build_hack_views(
 
 /// Looks at the picture source on a thread of its own: it may be a share or
 /// an Immich server, and a slow or absent one must never hold up the idle line.
+/// Another `[saver]` sent to it is looked at right away.
 fn watch_pictures(
-    cfg: std::sync::Arc<std::sync::Mutex<layover_core::config::Saver>>,
+    mut saver: layover_core::config::Saver,
     tx: Sender<Msg>,
-) {
+) -> Sender<layover_core::config::Saver> {
+    let (change, changed) = mpsc::channel();
     std::thread::spawn(move || {
         let mut probe = layover_hacks::immich::Probe::new();
         let mut failures = 0u32;
         loop {
-            let saver = match cfg.lock() {
-                Ok(c) => c.clone(),
-                Err(_) => return,
-            };
             let (any, has_source) = if saver.immich.is_configured() {
                 (probe.check(&saver.immich).unwrap_or(false), true)
             } else if saver.images_dir().is_some() {
@@ -1318,9 +1512,40 @@ fn watch_pictures(
                 failures = failures.saturating_add(1);
                 d
             };
-            std::thread::sleep(delay);
+            match changed.recv_timeout(delay) {
+                Ok(s) => {
+                    saver = changed.try_iter().last().unwrap_or(s);
+                    failures = 0;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
         }
     });
+    change
+}
+
+/// What asked for the screen to stay on, as the lamp and the log name it.
+fn app_name(app: &str) -> String {
+    let name: String = app.chars().filter(|c| !c.is_control()).take(64).collect();
+    match name.trim() {
+        "" => "An app".into(),
+        n => n.into(),
+    }
+}
+
+/// A number for a connection the daemon keeps track of.
+fn next_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Returns once the other side closes the connection.
+fn wait_closed(stream: &UnixStream) -> Result<()> {
+    let mut buf = [0u8; 64];
+    let mut r = stream.try_clone()?;
+    while matches!(r.read(&mut buf), Ok(n) if n > 0) {}
+    Ok(())
 }
 
 fn spawn_listener(listener: UnixListener, tx: Sender<Msg>) {
@@ -1348,8 +1573,7 @@ fn serve_client(stream: UnixStream, tx: Sender<Msg>) -> Result<()> {
             }
         };
         if req == Request::Watch || req == Request::Board || req == Request::Line {
-            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let id = next_id();
             let (wtx, wrx) = mpsc::channel();
             let board = req == Request::Board;
             tx.send(match req {
@@ -1389,16 +1613,40 @@ fn serve_client(stream: UnixStream, tx: Sender<Msg>) -> Result<()> {
         if req == Request::Audition {
             // Held until the audition's connection closes.
             tx.send(Msg::Audition(true))?;
-            let mut buf = [0u8; 64];
-            let mut r = writer.try_clone()?;
-            while matches!(r.read(&mut buf), Ok(n) if n > 0) {}
+            wait_closed(&writer)?;
             tx.send(Msg::Audition(false))?;
             return Ok(());
         }
-        let (rtx, rrx) = mpsc::channel();
-        tx.send(Msg::Request(req, rtx))?;
-        let reply = rrx.recv_timeout(Duration::from_secs(10))?;
-        writeln!(writer, "{}", serde_json::to_string(&reply)?)?;
+        if let Request::Inhibit { app } = &req {
+            let id = next_id();
+            tx.send(Msg::Inhibit(id, Some(app_name(app))))?;
+            let answer = answer(Request::Status, &tx, &mut writer);
+            let closed = answer.and_then(|()| wait_closed(&writer));
+            tx.send(Msg::Inhibit(id, None))?;
+            return closed;
+        }
+        answer(req, &tx, &mut writer)?;
     }
     Ok(())
+}
+
+/// Hands a request to the daemon and writes its answer.
+fn answer(req: Request, tx: &Sender<Msg>, writer: &mut UnixStream) -> Result<()> {
+    let (rtx, rrx) = mpsc::channel();
+    tx.send(Msg::Request(req, rtx))?;
+    let reply = rrx.recv_timeout(Duration::from_secs(10))?;
+    writeln!(writer, "{}", serde_json::to_string(&reply)?)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_that_keeps_the_screen_on_has_a_plain_name() {
+        assert_eq!(app_name(" mpv\n"), "mpv");
+        assert_eq!(app_name("\u{1b}\t"), "An app");
+        assert_eq!(app_name(&"x".repeat(200)).len(), 64);
+    }
 }

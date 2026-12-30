@@ -97,6 +97,18 @@ impl NightLight {
         n
     }
 
+    /// Go by another `[warm]`. True when the color must be handed back,
+    /// since a night light that is off no longer steps.
+    pub fn set_config(&mut self, cfg: &Warm) -> bool {
+        let ended = self.cfg.enabled && !cfg.enabled;
+        self.cfg = cfg.clone();
+        if ended {
+            self.shown = 0.0;
+            self.sent = None;
+        }
+        ended
+    }
+
     pub fn enabled(&self) -> bool {
         self.cfg.enabled
     }

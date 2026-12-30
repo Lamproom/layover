@@ -3,6 +3,21 @@
 
 use std::time::{Duration, Instant};
 
+/// This session is niri's, which has no output power protocol but can be
+/// asked.
+pub fn niri_here() -> bool {
+    std::env::var_os("NIRI_SOCKET").is_some_and(|s| !s.is_empty())
+        && crate::feeds::resolve("niri").is_some()
+}
+
+/// Ask niri to turn every monitor off or on. It turns them on by itself with
+/// the next input too.
+pub fn niri_power(on: bool) -> std::io::Result<()> {
+    let act = if on { "power-on-monitors" } else { "power-off-monitors" };
+    let cmd = ["niri", "msg", "action", act].map(String::from);
+    crate::daemon::spawn_detached(&cmd)
+}
+
 /// How long input after the request is the shortcut's own keys being let go,
 /// and doesn't cancel the dark.
 pub const GRACE: Duration = Duration::from_millis(750);

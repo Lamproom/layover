@@ -9,6 +9,7 @@ use layover_core::config::{Config, LockAt};
 use layover_core::span::Span;
 use layover_core::state::Station;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use wayland_client::{
@@ -29,11 +30,17 @@ use wayland_protocols_wlr::output_power_management::v1::client::{
 /// How long without input arms the first wake, in milliseconds.
 const WAKE_MS: u32 = 100;
 
-/// The idle probe's timeout: the desk has been idle this long when it fires.
-pub const PROBE_SECS: u64 = 10;
+pub use layover_core::state::PROBE_SECS;
 
 /// The idle probe's notification.
 pub struct Probe;
+
+/// Input alone, where the stations count inhibitors too: only this says that
+/// input came back, since an inhibitor that starts resumes those as well.
+pub struct Back;
+
+/// The compositor's own idle, which its inhibitors stop.
+pub struct Quiet;
 
 /// For a daemon that starts in the dark, and for a dark by hand: the first
 /// input, however soon. The other notifications only resume once they have fired, and none has yet.
@@ -41,6 +48,8 @@ pub struct Wake;
 
 pub struct WlState {
     tx: Sender<Msg>,
+    /// Inhibitors resume the stations too ([`Idle::NoHyprland`]).
+    unseen: Arc<AtomicBool>,
     outputs: Outputs,
     /// Each output's power as the compositor last said, by global name.
     power: BTreeMap<u32, bool>,
@@ -83,6 +92,21 @@ pub fn idle_kind(version: u32, inhibitors: bool, hyprland: bool) -> Idle {
     }
 }
 
+/// The stations `cfg` has on the line, and how long after the last input.
+fn stations(cfg: &Config) -> Vec<(Station, std::time::Duration)> {
+    let after = |s: Span| if let Span::After(d) = s { Some(d) } else { None };
+    let lock = if let LockAt::After(d) = cfg.line.lock { Some(d) } else { None };
+    [
+        (Station::Saver, after(cfg.line.saver)),
+        (Station::Lock, lock),
+        (Station::Dark, after(cfg.line.dark)),
+        (Station::LockedDark, after(cfg.line.locked_dark)),
+    ]
+    .into_iter()
+    .filter_map(|(s, d)| Some((s, d?)))
+    .collect()
+}
+
 /// What the compositor offers, for the log.
 pub struct Offer {
     pub idle: Idle,
@@ -111,11 +135,55 @@ pub struct Screens {
     black: bool,
     notifier: ext_idle_notifier_v1::ExtIdleNotifierV1,
     seat: wl_seat::WlSeat,
+    unseen: Arc<AtomicBool>,
+    /// The stations' notifications and the probes.
+    armed: Vec<ext_idle_notification_v1::ExtIdleNotificationV1>,
     /// The last [`Wake`], which ends itself with the input it hears.
     wake: Option<ext_idle_notification_v1::ExtIdleNotificationV1>,
 }
 
 impl Screens {
+    /// Ask for the idle notifications `cfg` wants, in place of the ones
+    /// asked for before.
+    pub fn arm(&mut self, cfg: &Config) -> Idle {
+        for old in self.armed.drain(..).filter(Proxy::is_alive) {
+            old.destroy();
+        }
+        let idle = idle_kind(
+            self.notifier.version(),
+            cfg.holds.inhibitors,
+            crate::looker::hyprland_here(),
+        );
+        self.unseen.store(idle == Idle::NoHyprland, Ordering::Relaxed);
+        let (notifier, seat, qh) = (&self.notifier, &self.seat, &self.qh);
+        let ms = |d: std::time::Duration| d.as_millis().min(u32::MAX as u128) as u32;
+        let probe = ms(std::time::Duration::from_secs(PROBE_SECS));
+        let stations = stations(cfg);
+        for (station, after) in &stations {
+            self.armed.push(if idle == Idle::Input {
+                notifier.get_input_idle_notification(ms(*after), seat, qh, *station)
+            } else {
+                notifier.get_idle_notification(ms(*after), seat, qh, *station)
+            });
+        }
+        // A short probe tells when the last input was, for the countdowns.
+        self.armed.push(if idle == Idle::OldProtocol {
+            notifier.get_idle_notification(probe, seat, qh, Probe)
+        } else {
+            notifier.get_input_idle_notification(probe, seat, qh, Probe)
+        });
+        if idle == Idle::NoHyprland {
+            self.armed.push(notifier.get_idle_notification(probe, seat, qh, Quiet));
+            // A station sooner than the probe needs its own word that input
+            // came back.
+            if let Some(first) = stations.iter().map(|(_, d)| ms(*d)).min().filter(|m| *m < probe) {
+                self.armed.push(notifier.get_input_idle_notification(first, seat, qh, Back));
+            }
+        }
+        let _ = self.conn.flush();
+        idle
+    }
+
     /// Hear the next input as [`Msg::Resumed`], once there was none for
     /// [`WAKE_MS`]. For a dark that didn't come from the idle line, whose own
     /// notifications haven't fired.
@@ -131,6 +199,11 @@ impl Screens {
             old.destroy();
             let _ = self.conn.flush();
         }
+    }
+
+    /// The compositor lets Layover switch the outputs' power.
+    pub fn has_power(&self) -> bool {
+        self.manager.is_some()
     }
 
     /// Turn every output off or on. False when the compositor has no output
@@ -172,6 +245,11 @@ impl Screens {
     pub fn black(&mut self, on: bool) -> bool {
         if self.gamma_manager.is_none() {
             return false;
+        }
+        if on {
+            // An output that refused the night light would stay lit without
+            // a word: ask it again.
+            self.retry_tint();
         }
         self.black = on;
         self.send_gamma()
@@ -335,8 +413,10 @@ pub fn start(cfg: &Config, tx: Sender<Msg>) -> Result<(Screens, Offer)> {
     let qh = queue.handle();
     let outputs = Outputs::default();
     let gamma = Gammas::default();
+    let unseen = Arc::new(AtomicBool::new(false));
     let mut state = WlState {
-        tx: tx.clone(),
+        tx,
+        unseen: unseen.clone(),
         outputs: outputs.clone(),
         power: BTreeMap::new(),
         gamma: gamma.clone(),
@@ -362,36 +442,6 @@ pub fn start(cfg: &Config, tx: Sender<Msg>) -> Result<(Screens, Offer)> {
     }
     let all_off = all_off(&mut queue, &mut state, manager.as_ref());
 
-    let idle = idle_kind(notifier.version(), cfg.holds.inhibitors, crate::looker::hyprland_here());
-    let input_idle = idle == Idle::Input;
-    let ms = |d: std::time::Duration| d.as_millis().min(u32::MAX as u128) as u32;
-    let mut stations = Vec::new();
-    if let Span::After(d) = cfg.line.saver {
-        stations.push((Station::Saver, ms(d)));
-    }
-    if let LockAt::After(d) = cfg.line.lock {
-        stations.push((Station::Lock, ms(d)));
-    }
-    if let Span::After(d) = cfg.line.dark {
-        stations.push((Station::Dark, ms(d)));
-    }
-    if let Span::After(d) = cfg.line.locked_dark {
-        stations.push((Station::LockedDark, ms(d)));
-    }
-    for (station, timeout) in stations {
-        if input_idle {
-            notifier.get_input_idle_notification(timeout, &seat, &qh, station);
-        } else {
-            notifier.get_idle_notification(timeout, &seat, &qh, station);
-        }
-    }
-    // A short probe tells when the last input was, for the countdowns.
-    let probe = ms(std::time::Duration::from_secs(PROBE_SECS));
-    if input_idle {
-        notifier.get_input_idle_notification(probe, &seat, &qh, Probe);
-    } else {
-        notifier.get_idle_notification(probe, &seat, &qh, Probe);
-    }
     let wake = all_off.then(|| wake(&notifier, &seat, &qh));
     conn.flush().context("talking to the compositor")?;
 
@@ -407,9 +457,8 @@ pub fn start(cfg: &Config, tx: Sender<Msg>) -> Result<(Screens, Offer)> {
         })
         .context("starting the Wayland thread")?;
 
-    let offer =
-        Offer { idle, output_power: manager.is_some(), gamma: gamma_manager.is_some(), all_off };
-    let screens = Screens {
+    let (output_power, has_gamma) = (manager.is_some(), gamma_manager.is_some());
+    let mut screens = Screens {
         conn,
         qh,
         manager,
@@ -422,9 +471,12 @@ pub fn start(cfg: &Config, tx: Sender<Msg>) -> Result<(Screens, Offer)> {
         black: false,
         notifier,
         seat,
+        armed: Vec::new(),
+        unseen,
         wake,
     };
-    Ok((screens, offer))
+    let idle = screens.arm(cfg);
+    Ok((screens, Offer { idle, output_power, gamma: has_gamma, all_off }))
 }
 
 /// Whether every output is off: the daemon may have been restarted in the
@@ -497,6 +549,10 @@ impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, Station> for WlSt
     ) {
         let msg = match event {
             ext_idle_notification_v1::Event::Idled => Msg::Idled(*station),
+            // An inhibitor that started, not input.
+            ext_idle_notification_v1::Event::Resumed if state.unseen.load(Ordering::Relaxed) => {
+                return;
+            }
             ext_idle_notification_v1::Event::Resumed => Msg::Resumed,
             _ => return,
         };
@@ -521,6 +577,39 @@ impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, Probe> for WlStat
             _ => return,
         };
         let _ = state.tx.send(msg);
+    }
+}
+
+impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, Back> for WlState {
+    fn event(
+        state: &mut Self,
+        _: &ext_idle_notification_v1::ExtIdleNotificationV1,
+        event: ext_idle_notification_v1::Event,
+        _: &Back,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_idle_notification_v1::Event::Resumed = event {
+            let _ = state.tx.send(Msg::Resumed);
+        }
+    }
+}
+
+impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, Quiet> for WlState {
+    fn event(
+        state: &mut Self,
+        _: &ext_idle_notification_v1::ExtIdleNotificationV1,
+        event: ext_idle_notification_v1::Event,
+        _: &Quiet,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let on = match event {
+            ext_idle_notification_v1::Event::Idled => true,
+            ext_idle_notification_v1::Event::Resumed => false,
+            _ => return,
+        };
+        let _ = state.tx.send(Msg::Quiet(on));
     }
 }
 

@@ -53,6 +53,14 @@ pub enum Request {
     },
     /// Audition is running: hold the line until this connection closes.
     Audition,
+    /// Something keeps the screen on, such as an app through the desktop
+    /// portal: it holds the line like an idle inhibitor until this
+    /// connection closes. Answered with the lamp, once.
+    Inhibit {
+        /// What it is, as the drawer names it.
+        #[serde(default)]
+        app: String,
+    },
     /// Start the next run with this hack, or with no hack skip the one
     /// that would come next.
     Next {

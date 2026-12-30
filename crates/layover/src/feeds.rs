@@ -68,6 +68,18 @@ impl Manager {
         mgr
     }
 
+    /// Go by other `[feeds]`: fallback children start over with them.
+    pub fn set_config(&mut self, cfg: &Feeds) {
+        for (feed, child) in std::mem::take(&mut self.children) {
+            child.stop();
+            let _ = self.tx.send(Msg::Feed(feed, None, false));
+        }
+        self.gave_up.clear();
+        self.logged_fallback = false;
+        self.cfg = cfg.clone();
+        self.reconcile();
+    }
+
     /// Whether Gantry's `subscribe_lamps` stream is the active feed source.
     pub fn is_gantry(&self) -> bool {
         !self.fallback_active

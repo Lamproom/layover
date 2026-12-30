@@ -29,19 +29,26 @@ const LOCK_WAIT: Duration = Duration::from_secs(4);
 /// How long to wait before looking for logind again.
 const AGAIN: Duration = Duration::from_secs(60);
 
-pub fn start(cfg: &Config, tx: Sender<Msg>) {
-    // A lock command that itself asks logind would answer its own question.
+/// Whether logind's lock request is for Layover to answer. A lock command
+/// that itself asks logind would answer its own question.
+pub fn answers_lock(cfg: &Config) -> bool {
     let asks_logind =
         cfg.line.lock_command.iter().any(|a| a.rsplit('/').next() == Some("loginctl"));
-    let watch_lock = !asks_logind && !cfg.line.lock_command.is_empty();
-    let watch_sleep = cfg.line.lock_before_sleep && cfg.line.lock != LockAt::Off;
-    if !watch_lock && !watch_sleep {
-        return;
-    }
+    !asks_logind && !cfg.line.lock_command.is_empty()
+}
+
+/// Whether a sleep locks the session first.
+pub fn locks_sleep(cfg: &Config) -> bool {
+    cfg.line.lock_before_sleep && cfg.line.lock != LockAt::Off
+}
+
+/// Watches both signals whatever the config says, since it can change: the
+/// daemon asks [`answers_lock`] and [`locks_sleep`] as they arrive.
+pub fn start(tx: Sender<Msg>) {
     let _ = std::thread::Builder::new().name("logind".into()).spawn(move || {
         let mut told = false;
         loop {
-            match watch(&tx, watch_lock, watch_sleep) {
+            match watch(&tx) {
                 // The daemon is gone.
                 Ok(()) => return,
                 Err(e) if !told => {
@@ -190,31 +197,23 @@ fn attach_sleep(conn: &Connection) -> Result<(MessageStream, OwnedFd)> {
 /// Watches `Lock` and `PrepareForSleep` on one shared system bus connection.
 /// If only one stream fails to attach initially, keeps the healthy stream
 /// running and retries the missing stream every [`AGAIN`].
-fn watch(tx: &Sender<Msg>, watch_lock: bool, watch_sleep: bool) -> Result<()> {
+fn watch(tx: &Sender<Msg>) -> Result<()> {
     let conn = connect()?;
     let mut lock_err = None;
-    let mut locks = if watch_lock {
-        match attach_lock(&conn) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                lock_err = Some(e);
-                None
-            }
+    let mut locks = match attach_lock(&conn) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            lock_err = Some(e);
+            None
         }
-    } else {
-        None
     };
     let mut sleep_err = None;
-    let (mut sleeps, mut held) = if watch_sleep {
-        match attach_sleep(&conn) {
-            Ok((s, fd)) => (Some(s), Some(fd)),
-            Err(e) => {
-                sleep_err = Some(e);
-                (None, None)
-            }
+    let (mut sleeps, mut held) = match attach_sleep(&conn) {
+        Ok((s, fd)) => (Some(s), Some(fd)),
+        Err(e) => {
+            sleep_err = Some(e);
+            (None, None)
         }
-    } else {
-        (None, None)
     };
     if locks.is_none() && sleeps.is_none() {
         return Err(lock_err
@@ -234,7 +233,7 @@ fn watch(tx: &Sender<Msg>, watch_lock: bool, watch_sleep: bool) -> Result<()> {
     let retry = RetryWake::new();
     let mut retry_scheduled = false;
     loop {
-        let need_retry = (watch_lock && locks.is_none()) || (watch_sleep && sleeps.is_none());
+        let need_retry = locks.is_none() || sleeps.is_none();
         if need_retry && !retry_scheduled {
             retry.schedule(AGAIN);
             retry_scheduled = true;
@@ -262,7 +261,7 @@ fn watch(tx: &Sender<Msg>, watch_lock: bool, watch_sleep: bool) -> Result<()> {
             }
             BusEvent::Retry => {
                 retry_scheduled = false;
-                if watch_lock && locks.is_none() {
+                if locks.is_none() {
                     match attach_lock(&conn) {
                         Ok(s) => {
                             locks = Some(s);
@@ -276,7 +275,7 @@ fn watch(tx: &Sender<Msg>, watch_lock: bool, watch_sleep: bool) -> Result<()> {
                         Err(_) => {}
                     }
                 }
-                if watch_sleep && sleeps.is_none() {
+                if sleeps.is_none() {
                     match attach_sleep(&conn) {
                         Ok((s, fd)) => {
                             sleeps = Some(s);

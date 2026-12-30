@@ -286,7 +286,12 @@ pub fn checks() -> Vec<Check> {
     let cfg = config(&mut out);
     out.extend(daemon());
     match globals() {
-        Ok(g) => out.extend(doctor::compositor(&g, &cfg, crate::looker::hyprland_here())),
+        Ok(g) => out.extend(doctor::compositor(
+            &g,
+            &cfg,
+            crate::looker::hyprland_here(),
+            crate::dark::niri_here(),
+        )),
         Err(e) => out.push(Check::fail("Wayland", format!("{e:#}"))),
     }
     out.push(match layover_hacks::gpu::Gpu::headless() {

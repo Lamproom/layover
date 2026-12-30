@@ -22,7 +22,7 @@
 
 <p align="center">
   <a href="https://github.com/Lamproom/layover/releases/latest"><img src="https://img.shields.io/github/v/release/Lamproom/layover?color=88c0d0&amp;label=release" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/burn--in-tested%20in%20CI-88c0d0" alt="Burn-in tested in CI">
+  <img src="https://img.shields.io/badge/burn--in-tested%20every%20release-88c0d0" alt="Burn-in tested, every release">
   <img src="https://img.shields.io/badge/Arch%20%2B%20Hyprland%20first-Linux%20%C2%B7%20Wayland-a3be8c" alt="Arch and Hyprland first; Linux with Wayland">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b48ead" alt="MIT license"></a>
 </p>
@@ -33,8 +33,9 @@ dispatches your work, [Roundhouse](https://github.com/Lamproom/roundhouse)
 says whether the machine is fit to run it, and Layover looks after the screen
 while you're away.
 
-Layover is early. It runs on Hyprland. sway and niri have the protocols it
-needs, and are untested beyond a headless sway. `docs/design.md` is the spec.
+Layover is early. It runs on niri and Hyprland every day; sway has the
+protocols it needs and is only tested headless. The hacks also run as a saver
+on Windows and macOS. `docs/design.md` is the spec.
 
 ## Why
 
@@ -57,9 +58,9 @@ Every hack wears the panel evenly, gently and briefly.
    every 6 minutes so red, green and blue age together, and white is capped.
 4. **Take turns, then rest.** Hacks hand off every 10 minutes, and the run
    ends with the screens off.
-5. **Measured, not eyeballed.** Every hack passes a wear test in CI: an
-   hour rendered headless, light added up per pixel, checked against the
-   budget.
+5. **Measured, not eyeballed.** Every hack passes a wear test before it
+   ships: an hour rendered headless, light added up per pixel, checked against
+   the budget. A hack that changed since it passed can't be released.
 6. **Safe defaults, honest warnings.** You can change any limit. The shipped
    config says why each exists, and `layover check` and the lamp list every
    value you've loosened.
@@ -82,7 +83,8 @@ time to take your hand off the mouse.
 
 When something goes wrong, Layover tries again and says so. A saver that dies
 is started again, a lock that doesn't come up is run again and never counts
-as locked, and a monitor that wakes itself in the dark is turned off again.
+as locked, a lock screen that crashes is replaced at once so you can still
+unlock, and a monitor that wakes itself in the dark is turned off again.
 While one of them keeps failing the moon turns amber or red (see [the lamp](#the-lamp)) and its tooltip says which.
 
 Some monitors drop their link in standby and come back as if replugged,
@@ -90,7 +92,12 @@ which a compositor can take badly: on Hyprland 0.57 one such wake can close
 every open window. `dark_with = "black"` under `[line]` keeps those screens
 on and shows black instead, lock screen included, at the cost of the
 monitor never sleeping. Where it can't (no gamma control, or another
-program holds it) the screens turn off as usual.
+program holds it) the screens turn off as usual. Where nothing can darken
+them at all, the saver comes back and the moon says why.
+
+niri has no protocol for turning the screens off, so there Layover asks niri
+itself (`niri msg action power-off-monitors`). `dark_command` and
+`wake_command` do the same for any other compositor.
 
 Some things hold the line: a window keeping the screen on (a video), an app
 recording from a microphone (a call), Logbook on air, a meeting about to
@@ -101,7 +108,8 @@ with the shipped settings a desk with music on locks after an hour and its
 screens go off a minute later. Set `lock = "off"` or a later `dark` if you
 listen for longer. Idle inhibitors from windows that hold one all the time
 (T3 Code's) are ignored on Hyprland, which says which window holds one; on
-other compositors every inhibitor holds the line.
+other compositors every inhibitor holds the line, and the drawer can only say
+that an app keeps the screen on, not which.
 
 ## The line
 
@@ -190,9 +198,11 @@ Another locker goes in `lock_command`, for example `["swaylock"]` or
 it exits and nothing locks).
 
 Start the daemon with your session, in place of hypridle. It covers
-hypridle's idle timeouts, `lock-session` and locking before sleep. It doesn't
-read D-Bus idle inhibits (`org.freedesktop.ScreenSaver`) or `systemd-inhibit
---what=idle`, so hold the line by hand for an app that uses only those. With
+hypridle's idle timeouts, `lock-session` and locking before sleep. An app that
+asks through the desktop portal holds the line by name when
+[Depot](https://github.com/Lamproom/depot) is the portal. Layover doesn't read
+`org.freedesktop.ScreenSaver` or `systemd-inhibit --what=idle`, so hold the
+line by hand for an app that uses only those. With
 systemd, copy `packaging/systemd/layover.service` (`systemd/layover.service`
 in a release) to `~/.config/systemd/user/`, set
 `ExecStart=%h/.local/bin/layover daemon`, and run
@@ -279,6 +289,27 @@ for an active `pam_u2f.so` line to toggle `[F2] Key`. Both trigger touch
 directly without typing a dummy character, share the same Signal-Box UI
 (`layover-ui`), live or Daypress backdrop, and burn-in drift, dimming down to a
 drifting clock on dark ground after idle.
+
+## The login screen
+
+`layover-greeter` is the same screen before you log in: a
+[greetd](https://git.sr.ht/~kennylevinsen/greetd) greeter with your theme, a
+hack behind it and a picker for the session. On Arch:
+
+```sh
+sudo pacman -S greetd greetd-agreety
+sudo install -Dm644 /usr/share/doc/lamproom-layover-bin/greetd/* -t /etc/greetd/
+sudo install -Dm644 /usr/share/doc/lamproom-layover-bin/pam/greetd /etc/pam.d/greetd
+sed "s/<user>/$USER/" /usr/share/doc/lamproom-layover-bin/tmpfiles/lamproom-greeter.conf |
+  sudo tee /etc/tmpfiles.d/lamproom-greeter.conf
+sudo systemd-tmpfiles --create lamproom-greeter.conf
+layover sync-greeter       # your theme and settings; the daemon keeps them current
+layover doctor             # says what the greeter still misses
+```
+
+Read `/etc/greetd/config.toml` before you turn it on: it names the user and
+the program. Keep a text login
+on another terminal, then `sudo systemctl enable greetd.service` and reboot.
 
 ## The lamp
 
@@ -477,7 +508,8 @@ Without either source they sit out of the rotation.
 
 `~/.config/layover/layover.toml`. Every key, with its reason and warning, is
 in [`packaging/examples/config.toml`](packaging/examples/config.toml). A
-missing file means the shipped defaults.
+missing file means the shipped defaults. The daemon takes an edit by itself
+within ten seconds or so, once nothing is running and the session is unlocked.
 
 ## License
 

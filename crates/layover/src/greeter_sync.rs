@@ -11,6 +11,7 @@ use layover_core::greeter::{
 };
 use layover_core::paths;
 use std::path::Path;
+use std::sync::mpsc::{self, Sender};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FILE_MODE: u32 = 0o640;
@@ -35,21 +36,50 @@ pub fn dir_writable(dir: &Path) -> bool {
     if !dir.is_dir() {
         return false;
     }
-    let probe = dir.join(format!(".probe.{}", std::process::id()));
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    match opts.open(&probe) {
-        Ok(_) => {
-            let _ = std::fs::remove_file(&probe);
-            true
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return false };
+    // SAFETY: a NUL-terminated path, ours for the length of the call.
+    unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+}
+
+/// What the greeter should mirror.
+pub enum Sync {
+    /// Everything, under this config.
+    All(Box<Config>, Option<Reading>),
+    /// Only Switchyard's counts.
+    Rail(Option<Reading>),
+}
+
+/// Syncs on a thread of its own, since a plate takes a while to decode and
+/// the daemon's loop must not wait for a disk. Requests that pile up become
+/// one.
+pub fn start() -> Sender<Sync> {
+    let (ask, asked) = mpsc::channel::<Sync>();
+    let _ = std::thread::Builder::new().name("greeter-sync".into()).spawn(move || {
+        let mut told = None;
+        while let Ok(first) = asked.recv() {
+            let (mut cfg, mut yard) = (None, None);
+            for s in std::iter::once(first).chain(asked.try_iter()) {
+                yard = match s {
+                    Sync::All(c, y) => {
+                        cfg = Some(c);
+                        y
+                    }
+                    Sync::Rail(y) => y,
+                };
+            }
+            let done = match cfg {
+                Some(cfg) => sync_all(&cfg, yard.as_ref()).map(drop),
+                None => sync_signal_rail(yard.as_ref()).map(drop),
+            };
+            let why = done.err().map(|e| format!("{e:#}"));
+            if let Some(w) = why.as_ref().filter(|_| why != told) {
+                crate::log::log(&format!("greeter sync: {w}"));
+            }
+            told = why;
         }
-        Err(_) => false,
-    }
+    });
+    ask
 }
 
 /// Write only the sanitized `signal-rail.json` file (called immediately on
@@ -152,7 +182,9 @@ fn stamp_for(path: &Path) -> Option<String> {
 
 fn dim_png_bytes(path: &Path, dim_scale: f32, max_drive: f32) -> Result<Vec<u8>> {
     let bytes = read_bounded(path, MAX_PNG_BYTES)?;
-    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    // Palettes, few bits and 16 bits all come out as 8 bits a channel.
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info()?;
     let buf_len = reader
         .output_buffer_size()
@@ -203,4 +235,48 @@ fn dim_png_bytes(path: &Path, dim_scale: f32, max_drive: f32) -> Result<Vec<u8>>
         writer.write_image_data(&rgb)?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plate_of_any_depth_is_read() {
+        let path = std::env::temp_dir().join(format!("layover-plate-{}.png", std::process::id()));
+        let write = |color, depth, palette: Option<&[u8]>, data: &[u8]| {
+            let mut enc = png::Encoder::new(std::fs::File::create(&path).unwrap(), 2, 1);
+            enc.set_color(color);
+            enc.set_depth(depth);
+            if let Some(p) = palette {
+                enc.set_palette(p.to_vec());
+            }
+            enc.write_header().unwrap().write_image_data(data).unwrap();
+        };
+        let pixels = || {
+            let out = dim_png_bytes(&path, 1.0, 1.0).unwrap();
+            let mut r = png::Decoder::new(std::io::Cursor::new(out)).read_info().unwrap();
+            let mut buf = vec![0; r.output_buffer_size().unwrap()];
+            r.next_frame(&mut buf).unwrap();
+            buf
+        };
+        write(png::ColorType::Rgb, png::BitDepth::Eight, None, &[200, 0, 0, 0, 0, 100]);
+        let want = pixels();
+        assert!(want[0] > 0 && want[5] > 0);
+        write(
+            png::ColorType::Indexed,
+            png::BitDepth::One,
+            Some(&[200, 0, 0, 0, 0, 100]),
+            &[0b0100_0000],
+        );
+        assert_eq!(pixels(), want);
+        write(
+            png::ColorType::Rgb,
+            png::BitDepth::Sixteen,
+            None,
+            &[200, 200, 0, 0, 0, 0, 0, 0, 0, 0, 100, 100],
+        );
+        assert_eq!(pixels(), want);
+        std::fs::remove_file(&path).unwrap();
+    }
 }

@@ -17,7 +17,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -65,13 +65,37 @@ fn verdict(
     }
 }
 
-/// Starts the lock, unless the one started before still runs: that one is
-/// still being watched. No death signal (a lock must outlive the daemon) and
+/// How long a lock that is on its way out gets before a new one is given up.
+const LEAVES_WITHIN: Duration = Duration::from_secs(2);
+
+/// Starts the lock. While the one started before still runs, wait a moment
+/// for it to leave: a session unlocked and locked again at once would
+/// otherwise wait forever for a lock nobody started. No death signal (a lock must outlive the daemon) and
 /// its own session.
 pub fn start(cmd: &[String], pid: &Arc<AtomicU32>, tx: &Sender<Msg>) {
     let Some((prog, args)) = cmd.split_first() else { return };
     if pid.load(Ordering::Relaxed) != 0 {
-        log("the lock command is still running");
+        static WAITING: AtomicBool = AtomicBool::new(false);
+        if WAITING.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        log("the last lock is still running; waiting for it to end");
+        let (cmd, pid, tx) = (cmd.to_vec(), pid.clone(), tx.clone());
+        std::thread::spawn(move || {
+            let by = Instant::now() + LEAVES_WITHIN;
+            while pid.load(Ordering::Relaxed) != 0 && Instant::now() < by {
+                std::thread::sleep(POLL);
+            }
+            WAITING.store(false, Ordering::Relaxed);
+            if pid.load(Ordering::Relaxed) == 0 {
+                start(&cmd, &pid, &tx);
+            } else if session_locked() {
+                let _ = tx.send(Msg::LockUp);
+            } else {
+                let why = format!("the last `{}` is still running", cmd[0]);
+                let _ = tx.send(Msg::LockFailed(why));
+            }
+        });
         return;
     }
     match spawn(prog, args, session_lock::is_own(cmd)) {
@@ -87,6 +111,12 @@ pub fn start(cmd: &[String], pid: &Arc<AtomicU32>, tx: &Sender<Msg>) {
             let _ = tx.send(Msg::LockFailed(format!("`{prog}` can't run: {e}")));
         }
     }
+}
+
+/// Whether a `layover-lock` or the compositor says the session is locked.
+fn session_locked() -> bool {
+    session_lock::running_holder(&paths::lock_file()).is_some_and(|h| h.locked)
+        || compositor_locked() == Some(true)
 }
 
 /// Runs the lock with no daemon to watch it, for `layover lock`. Returns
@@ -220,6 +250,9 @@ impl Readiness {
 /// the session, which is why it gives way; else why it failed.
 fn gave_way(status: std::io::Result<ExitStatus>) -> Result<(), String> {
     let prog = session_lock::PROGRAM;
+    // One that crashed says nothing about who has the lock: the session may
+    // be locked with nothing on it, and needs another.
+    let crashed = !status.as_ref().is_ok_and(|s| matches!(s.code(), Some(0 | 1)));
     let (well, how) = status.map(ended).unwrap_or_else(|e| (false, e.to_string()));
     let by = Instant::now() + READY_WITHIN;
     while well && Instant::now() < by {
@@ -230,7 +263,7 @@ fn gave_way(status: std::io::Result<ExitStatus>) -> Result<(), String> {
             None => break,
         }
     }
-    if compositor_locked() == Some(true) {
+    if !crashed && compositor_locked() == Some(true) {
         return Ok(());
     }
     Err(if well {

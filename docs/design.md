@@ -28,8 +28,8 @@ OLED or not.
    (`care.text_rotate` for text-heavy ones). The run ends in dark.
 5. **Measured, not eyeballed.** Every hack passes the wear test
    (`layover-hacks/src/wear.rs`) against the shipped budget before it ships,
-   at the rate and on the shapes of canvas it ships on. A failing hack is a
-   failing build.
+   at the rate and on the shapes of canvas it ships on. A hack that failed, or
+   changed since it passed, is a failing build.
 6. **Safe defaults, honest warnings.** Every limit can be changed. The shipped
    config says why each one exists and warns that raising it puts the
    monitor at risk. `layover check`, the daemon log and the lamp's tooltip
@@ -80,6 +80,16 @@ off. Anywhere else, and without version 2, it uses `get_idle_notification`,
 logs that inhibitors can't be filtered, and every inhibitor holds the line:
 a saver must never start over a video because nothing could see it.
 
+There an inhibitor that starts resumes the stations' notifications just as
+input does. With version 2 the daemon takes only the input probe's word that
+someone came back (and, for a station sooner than the probe, a second input
+notification at that station's time), so a video that starts under the saver
+or in the dark is not a return. A second 10 second probe counts inhibitors
+too. When input has been idle 15 seconds and that one hasn't fired, something
+keeps the screen on: the drawer lists it without a name, and once a station it
+kept away would have come, the lamp says held. The compositor counts from the
+start when the inhibitor ends, so the countdowns do too.
+
 A 10 second idle probe beside the stations tells the daemon when the last
 input was, so the drawer's rail and the lamp can count down to the saver.
 It only marks the time; the stations still come from their own
@@ -87,8 +97,12 @@ notifications. Its resume is also the one that comes after a short idle,
 since a station's notification only resumes after it fired.
 
 Output power uses `zwlr_output_power_manager_v1`. Without it the daemon runs
-`line.dark_command` and `line.wake_command` when set, and otherwise logs that
-it cannot turn the screens off. An output that appears during the dark (a
+`line.dark_command` and `line.wake_command` when set, and otherwise asks niri
+(`niri msg action power-off-monitors`) in a niri session, except when
+`dark_with` is `"black"`, which says the monitors must not go to standby. When
+nothing can darken the screens the dark has failed: the lamp shows
+`lamp.dark`, the history says why, and the saver comes back if the dark had
+stopped it. An output that appears during the dark (a
 monitor whose standby drops its link comes back lit) is turned off again 3
 seconds later, up to five times a dark; then the lamp says a screen keeps
 waking. A daemon that starts while every output is off starts in the dark, so
@@ -107,7 +121,8 @@ black sits over the night light, which keeps its color underneath and gets
 it back on wake. An output added during a black dark goes black as soon as
 its ramp size arrives. Where the compositor has no gamma control, or an
 output refuses (another program holds its gamma), the dark falls back to
-standby and the log says so once. `"black"` is looser than shipped (power):
+standby and the log says so once. Each dark asks every output again, so one
+that refused the night light earlier is not left lit. `"black"` is looser than shipped (power):
 the monitors never sleep, a backlight keeps drawing power, and an OLED
 never gets its standby pixel refresh.
 
@@ -121,8 +136,12 @@ locker Hyprland does (`j/locked`), and elsewhere a program still running after
 (5 for `layover-lock`), has failed. While nobody is at the desk a
 failed lock is tried again after 5, 15, 30 and then every 60 seconds; the
 saver stays up meanwhile, the history says it failed, and the lamp shows
-`lamp.lock` (red, shipped) until a lock works. A lock that crashes later is started again the same
-way. `line.lock_command`'s program may be a name, a path or `~/...`, and
+`lamp.lock` (red, shipped) until a lock works. A lock that was up and crashes
+is another matter: the compositor keeps the session locked with nothing on it
+to unlock, so a new one is started with someone at the desk too, at once if it
+had been up 30 seconds, else after the same pauses, and input doesn't cancel
+it. A lock asked for while the last one is still leaving waits up to 2 seconds
+for it. `line.lock_command`'s program may be a name, a path or `~/...`, and
 `doctor` looks for it exactly as the daemon does. `layover-lock` is looked for
 next to the running `layover` first, then on `PATH`. `layover lock` runs the
 lock command now, through the daemon when there is one.
@@ -132,7 +151,8 @@ logind (the system bus) also asks for the lock: `loginctl lock-session`
 `loginctl`), and `PrepareForSleep` with `line.lock_before_sleep` (default
 `true`, unused while `line.lock` is `"off"`). A delay inhibitor holds the
 sleep until the lock is up, 4 seconds at most. Without logind the daemon says
-so once.
+so once. The daemon always listens and holds the inhibitor, and answers a sleep it
+needn't lock for at once, so these settings can change while it runs.
 
 #### layover-lock
 
@@ -145,7 +165,9 @@ dies the session stays locked. Rules it keeps:
   `unlock_and_destroy`. Every other way out leaves the session locked, and the
   daemon starts a new locker over it.
 - **No GPU.** Pictures are drawn on the CPU into `wl_shm` buffers. It opens no
-  Vulkan, EGL or GTK, so a wedged driver can't stop it.
+  Vulkan, EGL or GTK, so a wedged driver can't stop it. The live backdrop is
+  painted into the same surface as the card, never a subsurface: niri stacks
+  one over the card, which hides the password field, and sway shows none.
 - **It keeps rule one.** Black, with a dim clock, date and password field that
   move together to a new place every minute.
 - **Every output is covered**, ones that appear while locked included.
@@ -204,7 +226,7 @@ When a station is reached, the daemon checks what holds it:
 
 | Hold | Source | Holds |
 | --- | --- | --- |
-| Inhibitor | Hyprland clients with `inhibitingIdle`, minus `holds.ignore` | saver, lock, dark |
+| Inhibitor | Hyprland clients with `inhibitingIdle`, and `inhibit` requests on the socket, minus `holds.ignore` | saver, lock, dark |
 | Microphone | an active PipeWire `Stream/Input/Audio` stream (via `libpipewire`, with `pactl` fallback) that is not a level meter | saver, lock, dark |
 | Audio | an active, unmuted PipeWire `Stream/Output/Audio` stream (via `libpipewire`, with `pactl` fallback) | `holds.audio`: `"dark"` (default), `"all"` (saver, lock and dark) or `"off"`; never the lock screen's own dark |
 | Not answering | compositor IPC or audio state is there but gave no answer | saver, dark; for three readings in a row |
@@ -374,8 +396,8 @@ The read-only API key needs `asset.read`, `asset.view`, `person.read` (for
 and keeps credentials, asset IDs and filenames out of logs and off the screen.
 
 Because a share or server can be slow or down, the daemon looks at the source on
-a thread of its own (every 5 minutes, every 30 seconds while it has nothing; for
-Immich, a single-item query) and takes the picture hacks in or out between runs.
+a thread of its own (every 30 minutes, when `[saver]` changes, and
+sooner while it has nothing; for Immich, a single-item query) and takes the picture hacks in or out between runs.
 The saver shuffles the pool once per run and goes round it in that order, so no
 picture repeats until every one has had its turn, and it reads or fetches and
 decodes one picture ahead on a thread: a picture that won't open is skipped, a
@@ -460,13 +482,18 @@ compares the whole stretch rather than one second with the next, so a wobble
 in place is still and a slow drift that goes somewhere is not. "Uneven" is for
 what dwell can't see: a place that keeps going dark and coming back.
 
-`cargo test` runs it for every hack against the shipped budget (it needs a
-GPU adapter; CI uses Mesa's lavapipe): an hour at 256 x 72 and two 40 second
+`every_hack_passes_the_wear_test` runs it for every hack against the shipped
+budget (it needs a GPU adapter): an hour at 256 x 72 and two 40 second
 live runs at 640 x 180 (two seeds, two starts) on the G9, and ten minutes each
 at 320 x 180's worth of pixels on one 16:9 output, one portrait output and two
-stacked ones, each from its own seed. `LAYOVER_WEAR_SHARD=i/n` takes every n-th hack, which is how CI splits
-them across machines; `LAYOVER_WEAR_ONLY=id,id` narrows it while working on a
-hack, and is refused in CI, as `LAYOVER_SKIP_GPU_TESTS` is. Patterns that must
+stacked ones, each from its own seed. `LAYOVER_WEAR_SHARD=i/n` takes every n-th hack, to split them across
+machines; `LAYOVER_WEAR_ONLY=id,id` narrows it while working on a hack. It
+takes over ten minutes, so the push checks skip it. With
+`LAYOVER_WEAR_RECORD=1` it writes the key of each hack that passed (its shader,
+the renderer, the test and the shipped care values) to
+`crates/layover-hacks/wear-passed.txt`, and a test every push and release runs
+fails while any hack's key is not the one on that list. Switchyard's
+`layover-wear` runs the whole of it every night. Patterns that must
 fail are tests too: still lines, text, pictures and meshes, stateful and
 particle hacks that never fade, color bars, dim greys, a blinking patch and
 8 Hz strobes. Picture hacks run on the generated test cards (daylight, dusk
@@ -536,6 +563,12 @@ directory). `packaging/examples/config.toml` is the shipped file with every
 key, its reason and its warning; a test checks it parses to the built-in
 defaults.
 
+The daemon looks at the file's time and size every 5 seconds and takes a
+change once two looks agree, nothing is running and the session is unlocked:
+the stations are counted anew from then, and what is off in the new file stops.
+`layover.toml` with a mistake in it costs only the keys that are wrong, as at
+start, and the lamp says so.
+
 ## Processes and files
 
 - `layover daemon`: the idle line. One Wayland connection for idle and output
@@ -550,7 +583,8 @@ defaults.
   reads a custom module's tooltip as Pango markup, so `bar` escapes it and
   sets the first line (the state and why) in bold.
 - `layover --version` names the commit it was built from. `layover status`
-  exits 1 when the daemon isn't running. `--help` after any command prints
+  exits 1 when the daemon isn't running; with `--json` it prints the lamp.
+  `--help` after any command prints
   the usage and runs nothing, and a command refuses arguments it doesn't take.
 - `layover doctor`: one `ok`, `fail` or `info` line per check: the config
   and its hacks, whether the daemon is this build, the picture source (`[saver.immich]` with matching count and
@@ -561,11 +595,14 @@ defaults.
   commands (for `layover-lock`, also the compositor's `ext_session_lock_manager_v1` and its PAM service; for hyprlock,
   its config, without which it can't lock), logind, the feeds, the waybar module, `layover-board` and GTK 4 with
   gtk4-layer-shell. It changes nothing and exits 1 when a check fails.
+  `--json` prints `{"ok":B,"checks":[{"name","level","detail"}]}`.
 - The feeds: each tool's `bar` command, a child of the daemon (the line).
 - `layover-board`: the drawer. The daemon starts it, from next to its own
   binary, the first time one is asked for; it stays resident while hidden.
 - Logs go to `$XDG_STATE_HOME/layover/daemon.log` and `board.log`
-  (`$LAYOVER_STATE_DIR` overrides). `layover wear` keeps its last results in
+  (`$LAYOVER_STATE_DIR` overrides). The daemon's rolls over at 1 MB to
+  `daemon.log.old`, which is cut back to its last 1 MB when a program that
+  still writes to it takes it past 2 MB. `layover wear` keeps its last results in
   `wear.json` beside them.
 - `layover thumbs` draws the drawer's thumbnails into
   `$XDG_CACHE_HOME/layover/thumbs` (`$LAYOVER_CACHE_DIR` overrides): per
@@ -596,7 +633,9 @@ saver now; an error says why it can't), `{"cmd":"stop"}`, `{"cmd":"toggle","anch
 bar-anchor's `Anchor` or absent to center it), `{"cmd":"board"}`,
 `{"cmd":"line"}`, `{"cmd":"rotation","hack":ID,"weight":W}` (`W` is
 `never`, `sometimes` or `often`), `{"cmd":"audition"}` (holds the line
-until the connection closes), `{"cmd":"extend","secs":N}` (lengthen
+until the connection closes), `{"cmd":"inhibit","app":NAME}` (an app keeps the
+screen on: an inhibitor hold by that name until the connection closes, one
+connection each; answered with one lamp), `{"cmd":"extend","secs":N}` (lengthen
 your hold by `N` seconds, or shorten it with a negative `N`; one that reaches
 zero is released), `{"cmd":"next","hack":ID}` (`hack` absent skips) and
 `{"cmd":"warm","on":B}` (the night light: `false` turns it off until
@@ -768,7 +807,8 @@ saver never takes you by surprise.
 GTK, `#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]`)
 so both screens render identically: frosted Signal-Box card, suite theme sync
 from `bar-anchor`, clock/date, `[F2]` YubiKey touch pulse, checking progress
-bar, wrong-password shake with `CAPS LOCK` badge, `pam_faillock` countdown,
+bar, wrong-password shake with `CAPS LOCK` badge, `pam_faillock` countdown
+(only a countdown: Enter still asks PAM, which may have let go sooner),
 privacy-safe top Signal Rail, Switchyard-guarded Power drawer, and coprime
 47m x 43m minute drift in the dimmed OLED idle state.
 
@@ -783,7 +823,9 @@ privacy-safe top Signal Rail, Switchyard-guarded Power drawer, and coprime
   `zwlr_gamma_control_manager_v1`, `zwlr_output_power_manager_v1`), zero
   compositor-specific IPC, `Layer::Background` `layover-hacks` with automatic
   CPU/black fallback, and the pre-login Session & Arch Recovery picker
-  (`Lamproom (Niri)`, `Safe Shell (TTY)`, `Minimal Recovery`).
+  (`Lamproom (Niri)`, `Safe Shell (TTY)`, `Minimal Recovery`). The session is
+  read when greetd lets you in, so one picked while it waits for the password
+  is the one that starts.
 - **`/var/lib/lamproom/greeter/`** holds the one-way state drop written
   atomically (`0640`) by `layover sync-greeter` and the daemon: `theme.json`,
   `greeter.toml`, OLED-dimmed `plate.png`, and sanitized count/enum-only

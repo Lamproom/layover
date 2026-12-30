@@ -49,10 +49,14 @@ the care pass, the wear test or a default.
 Builds are heavy (wgpu). On Nate's desk run them under `lowprio`:
 `lowprio cargo build --workspace --locked`, `lowprio cargo test --workspace
 --locked`, `lowprio cargo clippy --workspace --all-targets -- -D warnings`.
-CI also runs `cargo fmt --check` and `cargo deny check`.
+`.githooks/pre-push --checks` also runs `cargo fmt --check`, the other
+platforms' clippy and `cargo deny check`.
 
-The wear tests need a GPU adapter. CI installs Mesa's lavapipe. Set
-`LAYOVER_SKIP_GPU_TESTS=1` only where no adapter exists; never in CI.
+The wear test needs a GPU adapter and over ten minutes, so the push checks
+skip it and check `crates/layover-hacks/wear-passed.txt` instead. After any
+change to a hack, the renderer or the test, run it for what the failing check
+names (`LAYOVER_WEAR_RECORD=1`, see "The wear test" in the spec) and commit
+the list. `LAYOVER_SKIP_GPU_TESTS=1` is only for a machine with no adapter.
 
 ## Isolation
 
@@ -64,34 +68,30 @@ elsewhere with `LAYOVER_RUNTIME_DIR`, `LAYOVER_STATE_DIR`,
 ## The installed copy
 
 This desk runs the released package, `lamproom-layover-bin` from
-[Lamproom/pkgbuilds](https://github.com/Lamproom/pkgbuilds), in `/usr/bin`. After a
-release is published:
-
-```sh
-gh workflow run update.yml -R Lamproom/pkgbuilds   # or wait up to two hours
-paru -Sy --pkgbuilds && paru -S lamproom-layover-bin
-```
+[Lamproom/pkgbuilds](https://github.com/Lamproom/pkgbuilds), in `/usr/bin`. Releasing
+installs it here.
 
 Never copy a build into `~/.local/bin`: a shell would find that one and the
 bar the other. Test a build from `target/`, isolated as above.
 
-Then `systemctl --user restart layover.service`, and `pkill -x layover-board`
+After an upgrade `systemctl --user restart layover.service`, and `pkill -x layover-board`
 if the drawer is open. Leave `layover bar` running: it reconnects by itself.
 
 ## Releases
 
-A release is a tag of `main` whose CI is green, wear test included; the
-release workflow refuses any other commit.
+A release is built, published and installed from this desk.
 
 1. Write the release notes in `docs/releases/X.Y.Z.md`, in plain words for
    someone who uses Layover: what they'll notice, not the commits. The
    release publishes them and fails without them.
 2. Bump `version` in the root `Cargo.toml` (`cargo update -w` for the lock),
-   commit it as `build: X.Y.Z`, push, and wait for CI.
-3. `gh workflow run release.yml` builds the archives without publishing.
-4. `git tag vX.Y.Z && git push origin vX.Y.Z` publishes them.
-5. Install the published archive on this desk (the README's steps, checksum
-   included), restart the service and check `layover doctor`.
+   commit it as `build: X.Y.Z` and push.
+3. `git tag vX.Y.Z && git push origin vX.Y.Z`.
+4. `lamproom-release` (bar-anchor's `tools/release.sh`) tests, builds the
+   archives, publishes them, updates `lamproom-pkgbuilds` and installs the
+   package here. What goes in the archives is in `release.toml`; what the
+   package installs is in `lamproom-pkgbuilds/apps.toml`.
+5. Restart the service and check `layover doctor`.
 
 ## Rules
 
@@ -129,7 +129,7 @@ Commits are conventional, scoped by area: `core`, `state`, `holds`, `hacks`,
 
 The suite targets Linux, Windows and macOS. `platforms` in
 `docs/assets/suite.toml` lists where this app builds today, and `planned`
-what a port still owes; CI and the pre-push hook hold it to `platforms`.
+what a port still owes; the pre-push hook holds it to `platforms`.
 
 - Turn the hook on once per clone: `git config core.hooksPath .githooks`.
   It is bar-anchor's `tools/pre-push`, copied verbatim; change it there and
@@ -140,7 +140,6 @@ what a port still owes; CI and the pre-push hook hold it to `platforms`.
   platform whose target is missing is skipped with a note. A clippy failure is
   a broken build on that platform: fix it, don't push past it with
   `--no-verify`.
-- CI fails when `platforms` lists one that no job in `ci.yml` runs on.
 - Code for one platform goes behind `#[cfg(...)]`, helpers included: a
   function only Linux calls is dead code on Windows, and `-D warnings` fails
   the build there.

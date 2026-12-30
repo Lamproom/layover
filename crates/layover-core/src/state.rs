@@ -61,6 +61,11 @@ pub enum Event {
     Sleep,
     /// Every output was off when the daemon started.
     FoundDark,
+    /// Nothing could darken the screens, and why.
+    DarkFailed { why: String },
+    /// The compositor's own idle, which its idle inhibitors stop, began
+    /// (`on`) or ended. Only sent where the compositor alone sees them.
+    Quiet { on: bool },
     /// An output appeared, or one refused to change its power.
     OutputAdded,
     /// `layover hold`: hold the line for this many seconds.
@@ -130,6 +135,17 @@ const SAVER_FAILS: u32 = 3;
 /// settle before it is turned off again.
 const SETTLE: u64 = 3;
 
+/// The daemon's idle probe: this long without input counts as idle.
+pub const PROBE_SECS: u64 = 10;
+
+/// The compositor's idle begins as the probe fires. This much later without
+/// it, an inhibitor is what stops it.
+const QUIET_GRACE: u64 = 5;
+
+/// A lock that was up this long and died is replaced at once; one that dies
+/// sooner is failing, and is tried again with a pause.
+const LOCK_STEADY: u64 = 30;
+
 /// How many times one dark turns outputs off again: a panel that wakes
 /// itself over and over must not be toggled all night.
 const REASSERTS: u32 = 5;
@@ -187,6 +203,51 @@ struct Rules {
     rail: Rail,
 }
 
+impl Rules {
+    fn new(cfg: &Config) -> Rules {
+        Rules {
+            lock: cfg.line.lock,
+            audio: cfg.holds.audio,
+            mic: cfg.holds.mic,
+            inhibitors: cfg.holds.inhibitors,
+            hold_on_air: cfg.feeds.hold_on_air,
+            hold_meeting: cfg.feeds.hold_meeting,
+            lock_before_sleep: cfg.line.lock_before_sleep,
+            locked_dark: match cfg.line.locked_dark {
+                Span::After(d) => Some(d.as_secs()),
+                Span::Off => None,
+            },
+            saver_span: cfg.line.saver,
+            dark_span: cfg.line.dark,
+            locked_dark_span: cfg.line.locked_dark,
+            summary: cfg.summary(),
+            loose: cfg.loosened().iter().map(|l| format!("{} = {}", l.key, l.value)).collect(),
+            saver_off: cfg.line.saver == Span::Off,
+            dark_off: cfg.line.dark == Span::Off || cfg.line.locked_dark == Span::Off,
+            dark_black: cfg.line.dark_with == DarkWith::Black,
+            other_loose: cfg.loosened().iter().any(|l| {
+                !(matches!(l.key, "line.saver" | "line.dark" | "line.locked_dark")
+                    && l.value == Span::Off.to_string())
+            }),
+            levels: cfg.lamp.clone(),
+            stations: board::stations(cfg),
+            loose_views: board::loosened(cfg),
+            rail: {
+                let mins = |s: Span| s.duration().map(|d| d.as_secs() / 60);
+                Rail {
+                    saver: mins(cfg.line.saver),
+                    lock: match cfg.line.lock {
+                        LockAt::Dark => mins(cfg.line.dark),
+                        LockAt::After(d) => Some(d.as_secs() / 60),
+                        LockAt::Off => None,
+                    },
+                    dark: mins(cfg.line.dark),
+                }
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Model {
     rules: Rules,
@@ -196,6 +257,11 @@ pub struct Model {
     locking: Option<String>,
     lock_fails: u32,
     lock_retry_at: Option<u64>,
+    /// When the lock came up.
+    locked_at: Option<u64>,
+    /// A lock that was up died. The compositor keeps the session locked with
+    /// nothing to unlock it, so a new one must come up, someone there or not.
+    relock: bool,
     /// When the running saver was started, and how many short runs in a row
     /// ended on their own.
     saver_since: Option<u64>,
@@ -225,6 +291,12 @@ pub struct Model {
     holds: HoldSnapshot,
     /// Audition is running.
     auditioning: bool,
+    /// The compositor alone sees what keeps the screen on.
+    unseen: bool,
+    /// The compositor counts the desk as idle: no input and no inhibitor.
+    quiet: bool,
+    /// The dark that just began replaced a running saver.
+    dark_over_saver: bool,
     /// When the lamp's class changed, for the day's strip.
     timeline: VecDeque<(u64, &'static str)>,
 }
@@ -232,51 +304,14 @@ pub struct Model {
 impl Model {
     pub fn new(cfg: &Config) -> Model {
         Model {
-            rules: Rules {
-                lock: cfg.line.lock,
-                audio: cfg.holds.audio,
-                mic: cfg.holds.mic,
-                inhibitors: cfg.holds.inhibitors,
-                hold_on_air: cfg.feeds.hold_on_air,
-                hold_meeting: cfg.feeds.hold_meeting,
-                lock_before_sleep: cfg.line.lock_before_sleep,
-                locked_dark: match cfg.line.locked_dark {
-                    Span::After(d) => Some(d.as_secs()),
-                    Span::Off => None,
-                },
-                saver_span: cfg.line.saver,
-                dark_span: cfg.line.dark,
-                locked_dark_span: cfg.line.locked_dark,
-                summary: cfg.summary(),
-                loose: cfg.loosened().iter().map(|l| format!("{} = {}", l.key, l.value)).collect(),
-                saver_off: cfg.line.saver == Span::Off,
-                dark_off: cfg.line.dark == Span::Off || cfg.line.locked_dark == Span::Off,
-                dark_black: cfg.line.dark_with == DarkWith::Black,
-                other_loose: cfg.loosened().iter().any(|l| {
-                    !(matches!(l.key, "line.saver" | "line.dark" | "line.locked_dark")
-                        && l.value == Span::Off.to_string())
-                }),
-                levels: cfg.lamp.clone(),
-                stations: board::stations(cfg),
-                loose_views: board::loosened(cfg),
-                rail: {
-                    let mins = |s: Span| s.duration().map(|d| d.as_secs() / 60);
-                    Rail {
-                        saver: mins(cfg.line.saver),
-                        lock: match cfg.line.lock {
-                            LockAt::Dark => mins(cfg.line.dark),
-                            LockAt::After(d) => Some(d.as_secs() / 60),
-                            LockAt::Off => None,
-                        },
-                        dark: mins(cfg.line.dark),
-                    }
-                },
-            },
+            rules: Rules::new(cfg),
             phase: Phase::Active,
             locked: false,
             locking: None,
             lock_fails: 0,
             lock_retry_at: None,
+            locked_at: None,
+            relock: false,
             saver_since: None,
             saver_fails: 0,
             reassert_at: None,
@@ -294,8 +329,51 @@ impl Model {
             idle_from: None,
             holds: HoldSnapshot::default(),
             auditioning: false,
+            unseen: false,
+            quiet: false,
+            dark_over_saver: false,
             timeline: VecDeque::from([(0, "armed")]),
         }
+    }
+
+    /// Go by another config from now on. What is running, and what waits,
+    /// stays.
+    pub fn set_config(&mut self, cfg: &Config) {
+        self.rules = Rules::new(cfg);
+    }
+
+    /// Whether the compositor alone sees what keeps the screen on, and says
+    /// so only as an idle that doesn't come ([`Event::Quiet`]).
+    pub fn set_unseen(&mut self, unseen: bool) {
+        self.unseen = unseen;
+        self.quiet = false;
+    }
+
+    /// Something the compositor doesn't name keeps the screen on.
+    fn inhibited(&self) -> bool {
+        self.unseen && !self.quiet && self.idle_secs() >= PROBE_SECS + QUIET_GRACE
+    }
+
+    /// The stations an unnamed inhibitor has kept from coming by now.
+    fn unseen_holds(&self, station: Station) -> bool {
+        let after = match station {
+            Station::Saver => self.rules.saver_span.duration(),
+            Station::Lock => match self.rules.lock {
+                LockAt::After(d) => Some(d),
+                LockAt::Dark => self.rules.dark_span.duration(),
+                LockAt::Off => None,
+            },
+            Station::Dark => self.rules.dark_span.duration(),
+            Station::LockedDark => None,
+        };
+        self.phase == Phase::Active
+            && !(station == Station::Lock && self.locked)
+            && self.inhibited()
+            && after.is_some_and(|d| self.idle_secs() >= d.as_secs() + QUIET_GRACE)
+    }
+
+    fn held_unseen(&self) -> bool {
+        [Station::Saver, Station::Lock, Station::Dark].into_iter().any(|s| self.unseen_holds(s))
     }
 
     fn note(&mut self, what: &str, why: impl Into<String>) {
@@ -450,6 +528,12 @@ impl Model {
         if self.rules.inhibitors && !h.inhibitors.is_empty() {
             out.push(view(format!("{} keeps the screen on", h.inhibitors.join(", ")), all));
         }
+        if self.inhibited() {
+            out.push(view(
+                "An app keeps the screen on (the compositor doesn't say which)".into(),
+                all,
+            ));
+        }
         if self.rules.mic && h.mic {
             out.push(view("A microphone is recording".into(), all));
         }
@@ -493,7 +577,7 @@ impl Model {
         if let Some(left) = self.manual_left() {
             return Some(round_minutes(left));
         }
-        if !self.pending.is_empty() || self.locked {
+        if !self.pending.is_empty() || self.locked || self.inhibited() {
             return None;
         }
         let saver = self.rules.saver_span.duration()?.as_secs();
@@ -583,7 +667,9 @@ impl Model {
                 self.held_by = None;
                 self.noted_hold = None;
                 self.dark_due = None;
-                self.lock_retry_at = None;
+                if !self.relock {
+                    self.lock_retry_at = None;
+                }
                 self.reassert_at = None;
                 self.saver_fails = 0;
                 self.saver_since = None;
@@ -631,7 +717,12 @@ impl Model {
             Event::LockConfirmed => self.lock_up(&mut out),
             Event::LockFailed { why } => {
                 if self.locking.take().is_some() || self.locked {
-                    self.locked = false;
+                    let died = std::mem::take(&mut self.locked);
+                    let steady = self
+                        .locked_at
+                        .take()
+                        .is_some_and(|at| now.saturating_sub(at) >= LOCK_STEADY);
+                    self.relock |= died;
                     self.dark_due = None;
                     self.lock_fails += 1;
                     if self.lock_fails == 1 {
@@ -641,7 +732,9 @@ impl Model {
                         "lock",
                         Some(format!("The lock failed, so the session may be open: {why}.")),
                     );
-                    if self.away() {
+                    if died && steady {
+                        self.ask_lock("the lock screen had crashed".into(), &mut out);
+                    } else if self.relock || self.away() {
                         self.lock_retry_at = Some(now + backoff(self.lock_fails));
                     }
                 }
@@ -651,6 +744,28 @@ impl Model {
                 if !self.locked {
                     self.dark_due = None;
                 }
+            }
+            Event::DarkFailed { why } => {
+                if self.phase == Phase::Dark {
+                    self.phase = Phase::Active;
+                    self.reassert_at = None;
+                    self.note("The dark failed", why.clone());
+                    self.set_trouble("power", Some(format!("The screens stay lit: {why}.")));
+                    // Take back what did go dark, and never leave a still
+                    // picture where the saver was moving.
+                    out.push(Effect::ScreensOn);
+                    if std::mem::take(&mut self.dark_over_saver) && !self.locked {
+                        self.start_saver("the screens could not go dark".into(), &mut out);
+                    }
+                }
+            }
+            Event::Quiet { on } => {
+                // The compositor counts its stations from here once an
+                // inhibitor ends, so the countdowns do too.
+                if on && !self.quiet && self.phase == Phase::Active && self.idle_from.is_some() {
+                    self.idle_from = Some(now.saturating_sub(PROBE_SECS));
+                }
+                self.quiet = on;
             }
             Event::LockAsked { by } => self.ask_lock(format!("{by} asked"), &mut out),
             Event::Dark => {
@@ -761,7 +876,7 @@ impl Model {
                     && at <= now
                 {
                     self.lock_retry_at = None;
-                    if self.away() {
+                    if self.relock || self.away() {
                         self.ask_lock("at another try".into(), &mut out);
                     }
                 }
@@ -888,9 +1003,13 @@ impl Model {
         if self.locked && asked.is_none() {
             return;
         }
+        if !self.locked {
+            self.locked_at = Some(self.now);
+        }
         self.locked = true;
         self.lock_fails = 0;
         self.lock_retry_at = None;
+        self.relock = false;
         self.set_trouble("lock", None);
         if let Some(why) = asked {
             self.note("Locked", why);
@@ -944,7 +1063,8 @@ impl Model {
 
     /// Darken the screens, whatever that means for the lock.
     fn darken(&mut self, out: &mut Vec<Effect>, why: String) {
-        if self.phase == Phase::Saver {
+        self.dark_over_saver = self.phase == Phase::Saver;
+        if self.dark_over_saver {
             out.push(Effect::StopSaver);
         }
         self.phase = Phase::Dark;
@@ -1048,6 +1168,13 @@ impl Model {
                     ));
                     lines.push(self.rules.summary.clone());
                     "held"
+                } else if self.held_unseen() {
+                    lines.push(
+                        "Held: an app keeps the screen on, and the compositor doesn't say which."
+                            .to_string(),
+                    );
+                    lines.push(self.rules.summary.clone());
+                    "held"
                 } else {
                     lines.push(self.rules.summary.clone());
                     "armed"
@@ -1081,7 +1208,8 @@ impl Model {
             Phase::Dark => "dark",
             Phase::Active
                 if self.manual_left().is_some()
-                    || (self.held_by.is_some() && !self.pending.is_empty()) =>
+                    || (self.held_by.is_some() && !self.pending.is_empty())
+                    || self.held_unseen() =>
             {
                 "held"
             }
@@ -1096,7 +1224,9 @@ impl Model {
         let l = &r.levels;
         let mine = self.auditioning || self.manual_left().is_some();
         // Your hold holds every station: it speaks as `hold`, not as them.
-        let held = |st: Station| !mine && self.held_by.is_some() && self.pending.contains(&st);
+        let held = |st: Station| {
+            !mine && (self.held_by.is_some() && self.pending.contains(&st) || self.unseen_holds(st))
+        };
         let trouble = |what: &str| self.troubles.contains_key(what);
         [
             (mine, l.hold),
@@ -1266,8 +1396,80 @@ mod tests {
         let mut m = model("");
         reach(&mut m, 3600, Station::Dark, quiet());
         m.step(3602, Event::LockConfirmed);
-        m.step(4000, Event::LockFailed { why: "it crashed".into() });
-        assert_eq!(m.step(4005, Event::Tick), [Lock]);
+        let crash = || Event::LockFailed { why: "it crashed".into() };
+        assert_eq!(m.step(4000, crash()), [Lock]);
+        // One that dies as soon as it is up waits before the next.
+        m.step(4001, Event::LockConfirmed);
+        assert!(m.step(4002, crash()).is_empty());
+        assert_eq!(m.step(4007, Event::Tick), [Lock]);
+    }
+
+    #[test]
+    fn a_crashed_lock_comes_back_with_someone_at_the_desk() {
+        // The compositor keeps the session locked: without a new lock
+        // there is nothing to type the password into.
+        let mut m = model("");
+        m.step(10, Event::LockAsked { by: "you" });
+        m.step(11, Event::LockConfirmed);
+        let crash = || Event::LockFailed { why: "it crashed".into() };
+        assert!(m.step(20, crash()).is_empty());
+        m.step(21, Event::Resumed);
+        assert_eq!(m.step(25, Event::Tick), [Lock], "input doesn't cancel it");
+        assert!(m.step(26, crash()).is_empty());
+        assert_eq!(m.step(41, Event::Tick), [Lock]);
+        m.step(42, Event::LockConfirmed);
+        assert_eq!(m.step(100, crash()), [Lock]);
+        m.step(101, Event::LockConfirmed);
+        m.step(200, Event::LockSeen { locked: false });
+        assert!(m.step(300, Event::Tick).is_empty(), "unlocked is over");
+    }
+
+    #[test]
+    fn a_dark_that_fails_says_so_and_brings_the_saver_back() {
+        let mut m = model("[line]\nlock = \"off\"");
+        reach(&mut m, 900, Station::Saver, quiet());
+        assert_eq!(reach(&mut m, 3600, Station::Dark, quiet()), [StopSaver, ScreensOff]);
+        let failed = || Event::DarkFailed { why: "nothing here can".into() };
+        assert_eq!(m.step(3600, failed()), [ScreensOn, StartSaver]);
+        assert_eq!((m.phase(), m.state()), (Phase::Saver, "saver"));
+        assert!(m.lamp().tooltip.starts_with("The screens stay lit"));
+        m.step(3700, Event::Resumed);
+        assert_eq!(m.lamp().class, "error");
+        assert!(m.step(3701, failed()).is_empty(), "only a dark can fail");
+        // By hand, with no saver to bring back.
+        assert_eq!(m.step(3800, Event::Dark), [ScreensOff]);
+        assert_eq!(m.step(3800, failed()), [ScreensOn]);
+        assert_eq!(m.phase(), Phase::Active);
+    }
+
+    #[test]
+    fn an_inhibitor_only_the_compositor_sees_still_shows() {
+        let mut m = model("");
+        m.set_unseen(true);
+        m.step(10, Event::Idle { since: 0 });
+        m.step(10, Event::Quiet { on: true });
+        m.step(100, Event::Tick);
+        assert!(m.holding().is_empty());
+        m.step(120, Event::Quiet { on: false });
+        assert_eq!(m.holding().len(), 1);
+        assert_eq!(m.lamp().alt, "armed", "no station is due yet");
+        m.step(905, Event::Tick);
+        assert_eq!((m.lamp().alt.as_str(), m.lamp().class.as_str()), ("held", "warn"));
+        m.step(3605, Event::Tick);
+        assert_eq!(m.lamp().class, "error", "it keeps the dark away");
+        // It ends: the compositor counts from the start again.
+        m.step(4000, Event::Quiet { on: true });
+        assert_eq!((m.lamp().alt.as_str(), m.idle_secs()), ("armed", 10));
+        // Input alone is not an inhibitor.
+        m.step(4100, Event::Quiet { on: false });
+        m.step(4100, Event::Resumed);
+        m.step(4110, Event::Idle { since: 4100 });
+        m.step(4110, Event::Tick);
+        assert!(m.holding().is_empty());
+        let mut other = model("");
+        other.step(10, Event::Idle { since: 0 });
+        other.step(2000, Event::Tick);
+        assert!(other.holding().is_empty(), "nothing says anything there");
     }
 
     #[test]

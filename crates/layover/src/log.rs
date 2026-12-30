@@ -18,6 +18,30 @@ fn open() -> Option<File> {
     OpenOptions::new().create(true).append(true).open(path).ok()
 }
 
+/// Keep both files bounded: called now and then, since a lock or a saver
+/// that writes a lot holds its file open across a roll.
+pub fn trim() {
+    let path = paths::log_file();
+    drop(open());
+    let old = path.with_extension("log.old");
+    if std::fs::metadata(&old).is_ok_and(|m| m.len() > 2 * ROLL_AT) {
+        let _ = keep_tail(&old, ROLL_AT);
+    }
+}
+
+/// Cut `path` down to its last `keep` bytes, in place: whoever appends to it
+/// goes on doing so.
+fn keep_tail(path: &std::path::Path, keep: u64) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = OpenOptions::new().read(true).append(true).open(path)?;
+    let len = f.metadata()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(keep)))?;
+    let mut tail = Vec::new();
+    (&mut f).take(keep).read_to_end(&mut tail)?;
+    f.set_len(0)?;
+    f.write_all(&tail)
+}
+
 /// Local time of a Unix second as `14:02:11`.
 pub fn clock_at(unix: u64) -> String {
     // SAFETY: localtime_r writes only into our own struct.
@@ -73,5 +97,21 @@ pub fn child_output() -> (Stdio, Stdio) {
     match (open(), open()) {
         (Some(a), Some(b)) => (Stdio::from(a), Stdio::from(b)),
         _ => (Stdio::null(), Stdio::null()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_log_keeps_its_end_and_its_writer() {
+        let path = std::env::temp_dir().join(format!("layover-log-{}", std::process::id()));
+        let mut child = OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        child.write_all(b"0123456789").unwrap();
+        keep_tail(&path, 4).unwrap();
+        child.write_all(b"ab").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"6789ab");
+        std::fs::remove_file(&path).unwrap();
     }
 }

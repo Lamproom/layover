@@ -56,6 +56,22 @@ impl Check {
     }
 }
 
+/// The checks as one JSON object, shaped like the sibling apps'.
+pub fn json(checks: &[Check]) -> String {
+    let list: Vec<_> = checks
+        .iter()
+        .map(|c| {
+            let level = match c.status {
+                Status::Ok => "ok",
+                Status::Fail => "fail",
+                Status::Info => "info",
+            };
+            serde_json::json!({ "name": c.what, "level": level, "detail": c.detail })
+        })
+        .collect();
+    serde_json::json!({ "ok": !failed(checks), "checks": list }).to_string()
+}
+
 /// Any check failed: `layover doctor` exits 1.
 pub fn failed(checks: &[Check]) -> bool {
     checks.iter().any(|c| c.status == Status::Fail)
@@ -69,8 +85,14 @@ const GAMMA: &str = "zwlr_gamma_control_manager_v1";
 
 /// What the compositor's globals (`(interface, version)`) mean for this
 /// config: idle notifications for the line, layer-shell for the saver and
-/// output power for the dark.
-pub fn compositor(globals: &[(String, u32)], cfg: &Config, hyprland: bool) -> Vec<Check> {
+/// output power for the dark. `niri`: it can be asked to turn the monitors
+/// off.
+pub fn compositor(
+    globals: &[(String, u32)],
+    cfg: &Config,
+    hyprland: bool,
+    niri: bool,
+) -> Vec<Check> {
     let version = |name: &str| globals.iter().filter(|(i, _)| i == name).map(|(_, v)| *v).max();
     let mut out = vec![];
     out.push(match version(IDLE) {
@@ -103,14 +125,23 @@ pub fn compositor(globals: &[(String, u32)], cfg: &Config, hyprland: bool) -> Ve
         None => Check::fail("wlr-layer-shell", "missing: the saver can't cover the screens"),
     });
     let dark = !matches!(cfg.line.dark, Span::Off) || !matches!(cfg.line.locked_dark, Span::Off);
+    let black = cfg.line.dark_with == DarkWith::Black;
     out.push(match (version(OUTPUT_POWER), cfg.line.dark_command.is_empty()) {
         (Some(v), _) => Check::ok(
             "wlr-output-power-management",
             format!("version {v}: the dark turns the screens off"),
         ),
+        (None, _) if black && version(GAMMA).is_some() => Check::info(
+            "wlr-output-power-management",
+            "missing, and not needed: the dark shows black (line.dark_with)",
+        ),
         (None, false) => Check::info(
             "wlr-output-power-management",
             "missing: the dark runs line.dark_command and line.wake_command",
+        ),
+        (None, true) if niri && !black => Check::info(
+            "wlr-output-power-management",
+            "missing: the dark asks niri to turn the monitors off",
         ),
         (None, true) if dark => Check::fail(
             "wlr-output-power-management",
@@ -286,39 +317,51 @@ mod tests {
             (OUTPUT_POWER, 1),
             (SESSION_LOCK, 1),
         ]);
-        let checks = compositor(&g, &Config::default(), true);
+        let checks = compositor(&g, &Config::default(), true, false);
         assert!(!failed(&checks), "{checks:?}");
         assert!(checks[0].detail.contains("read from Hyprland"));
-        let sway = compositor(&g, &Config::default(), false);
+        let sway = compositor(&g, &Config::default(), false, false);
         assert!(sway[0].detail.contains("every idle inhibitor"), "{}", sway[0].detail);
     }
 
     #[test]
     fn what_a_missing_protocol_costs() {
         let cfg = Config::default();
-        let checks = compositor(&globals(&[(LAYER_SHELL, 4), (OUTPUT_POWER, 1)]), &cfg, true);
+        let checks =
+            compositor(&globals(&[(LAYER_SHELL, 4), (OUTPUT_POWER, 1)]), &cfg, true, false);
         assert_eq!(status(&checks, "ext-idle-notify-v1"), Status::Fail);
 
-        let checks = compositor(&globals(&[(IDLE, 1), (OUTPUT_POWER, 1)]), &cfg, true);
+        let checks = compositor(&globals(&[(IDLE, 1), (OUTPUT_POWER, 1)]), &cfg, true, false);
         assert_eq!(status(&checks, "ext-idle-notify-v1"), Status::Ok);
         assert!(checks[0].detail.contains("version 1 only"));
         assert_eq!(status(&checks, "wlr-layer-shell"), Status::Fail);
 
         assert_eq!(status(&checks, "ext-session-lock-v1"), Status::Fail);
         let other = Config::parse("[line]\nlock_command = [\"swaylock\"]").unwrap();
-        let checks = compositor(&globals(&[(IDLE, 2)]), &other, true);
+        let checks = compositor(&globals(&[(IDLE, 2)]), &other, true, false);
         assert_eq!(status(&checks, "ext-session-lock-v1"), Status::Info);
+
+        // A black dark needs only the gamma, and niri can be asked.
+        let black = Config::parse("[line]\ndark_with = \"black\"").unwrap();
+        let g = [(IDLE, 2), (LAYER_SHELL, 4), (SESSION_LOCK, 1), (GAMMA, 1)];
+        let power = |g: &[(&str, u32)], cfg: &Config, niri| {
+            status(&compositor(&globals(g), cfg, false, niri), "wlr-output-power-management")
+        };
+        assert_eq!(power(&g, &black, true), Status::Info);
+        assert_eq!(power(&g[..3], &black, true), Status::Fail, "standby is what it must not do");
+        assert_eq!(power(&g, &cfg, true), Status::Info);
+        assert_eq!(power(&g, &cfg, false), Status::Fail);
 
         // No output power: a dark command stands in, else the dark can't work.
         let g = globals(&[(IDLE, 2), (LAYER_SHELL, 4)]);
         assert_eq!(
-            status(&compositor(&g, &cfg, true), "wlr-output-power-management"),
+            status(&compositor(&g, &cfg, true, false), "wlr-output-power-management"),
             Status::Fail
         );
         let with_command =
             Config::parse("[line]\ndark_command = [\"true\"]\nwake_command = [\"true\"]").unwrap();
         assert_eq!(
-            status(&compositor(&g, &with_command, true), "wlr-output-power-management"),
+            status(&compositor(&g, &with_command, true, false), "wlr-output-power-management"),
             Status::Info
         );
     }
