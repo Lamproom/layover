@@ -14,6 +14,8 @@ mod audition;
 #[cfg(target_os = "linux")]
 mod backdrop;
 #[cfg(target_os = "linux")]
+mod brightness;
+#[cfg(target_os = "linux")]
 mod daemon;
 #[cfg(target_os = "linux")]
 mod dark;
@@ -83,6 +85,11 @@ Usage:
   layover next [<id>]            start the next run with a hack, or skip the one up next
   layover release                end a hold
   layover warm off|on            turn the night light off until morning, or back on
+  layover brightness [get]       how bright the monitors are set, and until when
+  layover brightness <10..100> [--until-morning]
+                                 hold them at a percent until the next fade begins, or
+                                 through it until morning
+  layover brightness auto        follow the hour again
   layover check                  check the config and list every value looser than shipped
   layover doctor [--json]        check the setup: the daemon, the compositor, Vulkan,
                                  PipeWire, the lock, waybar and the drawer
@@ -161,6 +168,7 @@ fn run(args: &[String]) -> Result<i32> {
             | "hold"
             | "next"
             | "warm"
+            | "brightness"
             | "lock"
             | "dark"
             | "backdrop"
@@ -295,6 +303,15 @@ fn run(args: &[String]) -> Result<i32> {
             );
             Ok(0)
         }
+        "brightness" => {
+            let view = match talk(&brightness_request(rest)?)? {
+                Reply::Brightness { brightness } => brightness,
+                Reply::Error { error } => bail!(error),
+                _ => bail!("the daemon answered something else"),
+            };
+            println!("{}\n{}", view.headline, view.summary);
+            Ok(0)
+        }
         "check" => check(),
         #[cfg(target_os = "linux")]
         "doctor" => {
@@ -373,6 +390,30 @@ fn check_args(cmd: &str, rest: &[String]) -> Result<()> {
         bail!("`layover {cmd}` doesn't take `{odd}` (`layover help` lists the commands)");
     }
     Ok(())
+}
+
+/// What `layover brightness` asks for.
+fn brightness_request(rest: &[String]) -> Result<Request> {
+    let usage = || anyhow!("usage: layover brightness [get | auto | <10..100> [--until-morning]]");
+    let (mut level, mut auto) = (None, false);
+    let words: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let until_morning = match words.as_slice() {
+        [] | ["get"] => false,
+        ["auto"] => {
+            auto = true;
+            false
+        }
+        [n] | [n, "--until-morning"] => {
+            let percent: u8 = n.trim_end_matches('%').parse().map_err(|_| usage())?;
+            if !layover_core::brightness::LEVELS.contains(&percent) {
+                bail!("{percent} is not a brightness: 10 to 100");
+            }
+            level = Some(percent);
+            words.len() == 2
+        }
+        _ => return Err(usage()),
+    };
+    Ok(Request::Brightness { level, until_morning, auto })
 }
 
 /// How long `layover dark` waits first.
@@ -487,28 +528,28 @@ fn wayland_only(cmd: &str) -> Result<i32> {
     )
 }
 
-fn ask(req: &Request) -> Result<Lamp> {
+/// One request to the daemon and its answer.
+fn talk(req: &Request) -> Result<Reply> {
     let mut s = connect()?;
     s.set_read_timeout(Some(Duration::from_secs(11)))?;
     writeln!(s, "{}", serde_json::to_string(req)?)?;
     let mut line = String::new();
     BufReader::new(s).read_line(&mut line)?;
-    match serde_json::from_str::<Reply>(&line).context("the daemon's answer isn't a reply")? {
+    serde_json::from_str(&line).context("the daemon's answer isn't a reply")
+}
+
+fn ask(req: &Request) -> Result<Lamp> {
+    match talk(req)? {
         Reply::Lamp(l) => Ok(l),
         Reply::Error { error } => bail!(error),
-        Reply::Version { .. } => bail!("the daemon answered with its version"),
+        _ => bail!("the daemon answered something else"),
     }
 }
 
 /// The running daemon's version, for `layover doctor`.
 #[cfg(target_os = "linux")]
 fn daemon_version() -> Result<String> {
-    let mut s = connect()?;
-    s.set_read_timeout(Some(Duration::from_secs(11)))?;
-    writeln!(s, "{}", serde_json::to_string(&Request::Version)?)?;
-    let mut line = String::new();
-    BufReader::new(s).read_line(&mut line)?;
-    match serde_json::from_str::<Reply>(&line)? {
+    match talk(&Request::Version)? {
         Reply::Version { version } => Ok(version),
         _ => bail!("an older build"),
     }
@@ -908,6 +949,35 @@ mod tests {
         assert!(check_args("hold", &args(&["-15m"])).is_ok());
         assert!(check_args("hold", &args(&["1h", "2h"])).is_err());
         assert!(check_args("wear", &args(&["starfield", "--minutes", "1"])).is_ok());
+    }
+
+    #[test]
+    fn brightness_takes_a_percent_auto_or_nothing() {
+        let parse = |a: &[&str]| match brightness_request(
+            &a.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        ) {
+            Ok(Request::Brightness { level, until_morning, auto }) => {
+                Some((level, until_morning, auto))
+            }
+            _ => None,
+        };
+        assert_eq!(parse(&[]), Some((None, false, false)));
+        assert_eq!(parse(&["get"]), Some((None, false, false)));
+        assert_eq!(parse(&["auto"]), Some((None, false, true)));
+        assert_eq!(parse(&["60"]), Some((Some(60), false, false)));
+        assert_eq!(parse(&["100%", "--until-morning"]), Some((Some(100), true, false)));
+        for bad in [
+            &["9"][..],
+            &["101"],
+            &["300"],
+            &["-20"],
+            &["dim"],
+            &["--until-morning"],
+            &["auto", "--until-morning"],
+            &["60", "70"],
+        ] {
+            assert_eq!(parse(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

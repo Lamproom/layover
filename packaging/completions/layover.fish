@@ -1,5 +1,5 @@
 # fish completion for layover
-set -l cmds daemon bar toggle show menu status now stop lock dark hold next release warm check doctor hacks rotation audition saver wear thumbs sync-greeter
+set -l cmds daemon bar toggle show menu status now stop lock dark hold next release warm brightness check doctor hacks rotation audition saver wear thumbs sync-greeter
 function __layover_hacks
     layover hacks 2>/dev/null | cut -c4- | cut -d' ' -f1
 end
@@ -18,6 +18,7 @@ complete -c layover -n "not __fish_seen_subcommand_from $cmds" -a hold -d "hold 
 complete -c layover -n "not __fish_seen_subcommand_from $cmds" -a next -d "start the next run with a hack, or skip one"
 complete -c layover -n "not __fish_seen_subcommand_from $cmds" -a release -d "end a hold"
 complete -c layover -n "not __fish_seen_subcommand_from $cmds" -a warm -d "the night light: off until morning, or on"
+complete -c layover -n "not __fish_seen_subcommand_from $cmds" -a brightness -d "the monitors' brightness: read it, hold it, or follow the hour"
 complete -c layover -n "not __fish_seen_subcommand_from $cmds" -a check -d "check the config"
 complete -c layover -n "not __fish_seen_subcommand_from $cmds" -a doctor -d "check the setup"
 complete -c layover -n "not __fish_seen_subcommand_from $cmds" -a hacks -d "list the hacks"
@@ -32,6 +33,8 @@ complete -c layover -n "__fish_seen_subcommand_from toggle show menu" -l center 
 complete -c layover -n "__fish_seen_subcommand_from dark" -l delay -xa '600ms 1s' -d 'wait first'
 complete -c layover -n "__fish_seen_subcommand_from hold" -a '30m 1h 2h 4h +15m -15m'
 complete -c layover -n "__fish_seen_subcommand_from warm" -a 'off on'
+complete -c layover -n "__fish_seen_subcommand_from brightness" -a 'get auto 25 50 75 100'
+complete -c layover -n "__fish_seen_subcommand_from brightness" -l until-morning -d 'hold it until morning'
 complete -c layover -n "__fish_seen_subcommand_from next rotation wear thumbs" -a '(__layover_hacks)'
 complete -c layover -n "__fish_seen_subcommand_from rotation" -a 'never sometimes often'
 complete -c layover -n "__fish_seen_subcommand_from audition" -l from -xa '(__layover_hacks)' -d 'start with this hack'

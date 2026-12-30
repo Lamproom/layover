@@ -103,9 +103,10 @@ A release is built, published and installed from this desk.
 - Hands off other programs: Layover reads compositor IPC and PipeWire (with
   `pactl` fallback) and never changes
   their state. The only things it sends are output power, gamma (the night
-  light and a black dark), the user's lock command and the user's own
-  commands.
+  light and a black dark), the monitors' brightness (`ddcutil`, off as
+  shipped), the user's lock command and the user's own commands.
 - The daemon never blocks on the saver or the lock: both are child processes.
+  Nor on a monitor: only the `brightness` thread runs `ddcutil`.
 
 ## The line's privacy rule
 

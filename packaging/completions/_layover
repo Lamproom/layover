@@ -24,6 +24,7 @@ _layover() {
     "next:start the next run with a hack, or skip one"
     "release:end a hold"
     "warm:the night light: off until morning, or on"
+    "brightness:the monitors' brightness: read it, hold it, or follow the hour"
     "check:check the config"
     "doctor:check the setup"
     "hacks:list the hacks"
@@ -44,6 +45,8 @@ _layover() {
     dark) _arguments '--delay[wait first]:duration:(600ms 1s)' ;;
     hold) _values 'duration' 30m 1h 2h 4h +15m -15m ;;
     warm) _values 'night light' off on ;;
+    brightness)
+      if (( CURRENT == 3 )); then _values 'brightness' get auto 25 50 75 100; else _arguments '*:: :' '--until-morning[hold it until morning]'; fi ;;
     next) _layover_hacks ;;
     rotation)
       if (( CURRENT == 3 )); then _layover_hacks; else _values 'how often' never sometimes often; fi ;;

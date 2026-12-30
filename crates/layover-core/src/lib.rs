@@ -2,6 +2,7 @@
 //! the lamp and the socket protocol. No Wayland, no GPU.
 
 pub mod board;
+pub mod brightness;
 pub mod config;
 pub mod config_edit;
 pub mod doctor;

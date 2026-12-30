@@ -94,6 +94,8 @@ pub enum Msg {
     GammaRefused(u32),
     /// Lineside's color picker opened (true) or closed.
     Picking(bool),
+    /// How setting the monitors' brightness is going.
+    Ddc(crate::brightness::Report),
 }
 
 const TICK: Duration = Duration::from_secs(5);
@@ -195,6 +197,7 @@ struct Daemon {
     line_watchers: Vec<(u64, Sender<String>)>,
     last_line: String,
     warm: crate::nightlight::NightLight,
+    dimmer: crate::brightness::Dimmer,
 }
 
 /// Seconds since boot, suspend included, so a time kept through a sleep
@@ -361,6 +364,7 @@ pub fn run() -> Result<()> {
         layover_hacks::run_order_with(&cfg.saver, false).map_err(|e| anyhow::anyhow!(e))?;
     let pictures_cfg = watch_pictures(cfg.saver.clone(), tx.clone());
     let warm = crate::nightlight::NightLight::new(&cfg.warm, offer.gamma);
+    let dimmer = crate::brightness::Dimmer::new(&cfg.brightness, &cfg.warm, tx.clone());
     let picker_watched = cfg.warm.enabled && offer.gamma;
     if picker_watched {
         crate::nightlight::watch_picker(tx.clone());
@@ -416,6 +420,7 @@ pub fn run() -> Result<()> {
         line_watchers: Vec::new(),
         last_line: String::new(),
         warm,
+        dimmer,
     };
     d.model.set_unseen(offer.idle == wayland::Idle::NoHyprland);
     d.model.set_trouble("config", config_trouble(&problems));
@@ -495,6 +500,7 @@ impl Daemon {
         // Before the first wait, which can last a whole tick: at night the
         // screens are clear until this is sent.
         self.step_warm();
+        self.dimmer.step(self.model.phase() == Phase::Dark);
         loop {
             let mut wait = next_tick.saturating_duration_since(Instant::now());
             if self.warm.moving() {
@@ -551,6 +557,7 @@ impl Daemon {
                 }
             }
             self.step_warm();
+            self.dimmer.step(self.model.phase() == Phase::Dark);
             self.publish();
         }
     }
@@ -623,6 +630,9 @@ impl Daemon {
                 crate::nightlight::watch_picker(self.tx.clone());
             }
         }
+        if cfg.brightness != old.brightness || cfg.warm != old.warm {
+            self.dimmer.set_config(&cfg.brightness, &cfg.warm);
+        }
         if cfg.care != old.care {
             self.wear_keys = wear_keys(&cfg.care);
         }
@@ -693,6 +703,7 @@ impl Daemon {
             }
             Msg::OutputAdded => {
                 self.warm.resend(true);
+                self.dimmer.output_added();
                 self.screens.retry_tint();
                 // An output that came back during a black dark goes black
                 // as soon as its ramp size arrives.
@@ -740,6 +751,7 @@ impl Daemon {
                 }
             }
             Msg::Picking(on) => self.warm.set_picking(on),
+            Msg::Ddc(report) => self.dimmer.reported(report),
             Msg::PowerFailed => {
                 log("the compositor refused to change an output's power");
                 self.step(Event::OutputAdded);
@@ -770,6 +782,14 @@ impl Daemon {
                     Request::Version => {
                         let version = crate::VERSION.to_string();
                         let _ = reply.send(Reply::Version { version });
+                        return Ok(());
+                    }
+                    Request::Brightness { level, until_morning, auto } => {
+                        let answer = match self.dimmer.ask(level, until_morning, auto) {
+                            Ok(brightness) => Reply::Brightness { brightness },
+                            Err(error) => Reply::Error { error },
+                        };
+                        let _ = reply.send(answer);
                         return Ok(());
                     }
                     other => other,
@@ -824,6 +844,7 @@ impl Daemon {
                     Request::Status
                     | Request::Version
                     | Request::Now
+                    | Request::Brightness { .. }
                     | Request::Watch
                     | Request::Board
                     | Request::Line
@@ -1362,6 +1383,7 @@ impl Daemon {
         let midnight = crate::log::midnight_at(started + self.now()) as i64 - started as i64;
         let mut snapshot = self.model.snapshot(&clock, hack, hacks, up_next, midnight);
         snapshot.warm = self.warm.view();
+        snapshot.brightness = self.dimmer.view();
         serde_json::to_string(&BoardEvent::Snapshot { snapshot: Box::new(snapshot) })
             .expect("a snapshot is plain data")
     }

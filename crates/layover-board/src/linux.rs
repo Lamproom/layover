@@ -84,7 +84,7 @@ fn ask(req: &Request) -> Result<(), String> {
         return Err("Layover's daemon closed without an answer.".into());
     }
     match serde_json::from_str::<Reply>(&line) {
-        Ok(Reply::Lamp(_) | Reply::Version { .. }) => Ok(()),
+        Ok(Reply::Lamp(_) | Reply::Version { .. } | Reply::Brightness { .. }) => Ok(()),
         Ok(Reply::Error { error }) => Err(error),
         Err(e) => Err(format!("The daemon's answer isn't a reply: {e}")),
     }

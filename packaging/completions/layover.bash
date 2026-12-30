@@ -5,7 +5,7 @@ _layover() {
   prev="${COMP_WORDS[COMP_CWORD-1]}"
   _layover_hacks() { layover hacks 2>/dev/null | cut -c4- | cut -d' ' -f1; }
   if [[ $COMP_CWORD -eq 1 ]]; then
-    words="daemon bar toggle show menu status now stop lock dark hold next release warm check doctor hacks rotation audition saver wear thumbs sync-greeter help --version"
+    words="daemon bar toggle show menu status now stop lock dark hold next release warm brightness check doctor hacks rotation audition saver wear thumbs sync-greeter help --version"
   else
     case "${COMP_WORDS[1]}" in
       status|doctor) words="--json" ;;
@@ -13,6 +13,7 @@ _layover() {
       dark) if [[ $prev == --delay ]]; then words="600ms 1s"; else words="--delay"; fi ;;
       hold) words="30m 1h 2h 4h +15m -15m" ;;
       warm) words="off on" ;;
+      brightness) if [[ $COMP_CWORD -eq 2 ]]; then words="get auto 25 50 75 100"; else words="--until-morning"; fi ;;
       next) words="$(_layover_hacks)" ;;
       rotation)
         if [[ $COMP_CWORD -eq 2 ]]; then words="$(_layover_hacks)"; else words="never sometimes often"; fi ;;

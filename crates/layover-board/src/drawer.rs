@@ -14,7 +14,8 @@ use bar_anchor::widgets::{
 };
 use gtk::prelude::*;
 use gtk::{gdk, glib};
-use layover_core::board::{BoardEvent, Snapshot};
+use layover_core::board::{BoardEvent, BrightnessView, Snapshot};
+use layover_core::brightness::LEVELS;
 use layover_core::config::Config;
 use layover_core::lamp::{Lamp, MOON};
 use layover_core::paths;
@@ -24,7 +25,7 @@ use layover_core::wear_cache::WearCache;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub enum Msg {
     /// Another app's drawer opened: close this one.
@@ -73,6 +74,21 @@ const MENU_WIDTH: f64 = 300.0;
 const MEASURE_MINUTES: &str = "60";
 /// How long `Preview` shows a hack.
 const PREVIEW: &str = "20s";
+
+/// How often a dragged brightness slider is sent, at most.
+const SLIDER_EVERY: Duration = Duration::from_millis(150);
+/// How long after a drag the slider follows the daemon again.
+const SLIDER_REST: Duration = Duration::from_millis(1000);
+
+/// The parts of the Brightness card that change in place: drawing the card
+/// again would take the slider out of the hand that drags it.
+struct BrightnessUi {
+    headline: gtk::Label,
+    summary: gtk::Label,
+    slider: gtk::Scale,
+    hold: gtk::Button,
+    auto: gtk::Button,
+}
 
 /// `layover` next to `layover-board`, else on PATH.
 pub(crate) fn layover_exe() -> std::ffi::OsString {
@@ -191,6 +207,12 @@ pub struct Board {
     pub(crate) thumbs_job: RefCell<Option<Job>>,
     /// Drawing a screenshot with `--shot`: start nothing.
     pub(crate) shooting: Cell<bool>,
+    brightness_ui: RefCell<Option<BrightnessUi>>,
+    /// The level the slider was dragged to, while its send is due.
+    brightness_due: Cell<Option<u8>>,
+    /// When the slider last moved by hand: until it has settled it doesn't
+    /// follow the daemon, whose answers are to earlier positions.
+    brightness_moved: Cell<Option<Instant>>,
     pub(crate) hacks_ui: RefCell<Option<Rc<crate::hacks::HacksUi>>>,
     pub(crate) sheet_ui: RefCell<Option<Rc<crate::hacks::SheetUi>>>,
     pub(crate) hacks_filter: RefCell<crate::hacks::Filter>,
@@ -278,6 +300,9 @@ impl Board {
             thumbs_failed: Cell::new(false),
             thumbs_job: RefCell::new(None),
             shooting: Cell::new(false),
+            brightness_ui: RefCell::new(None),
+            brightness_due: Cell::new(None),
+            brightness_moved: Cell::new(None),
             hacks_ui: RefCell::new(None),
             sheet_ui: RefCell::new(None),
             hacks_filter: RefCell::new(crate::hacks::Filter::All),
@@ -665,7 +690,12 @@ impl Board {
             Tab::Hacks => serde_json::to_string(&(&snap.hacks, &snap.hack, snap.up_next.first()))
                 .unwrap_or_default(),
             Tab::History => serde_json::to_string(&(&snap.history, &snap.day)).unwrap_or_default(),
-            Tab::Now => serde_json::to_string(&snap).unwrap_or_default(),
+            Tab::Now => {
+                // The brightness changes in place, below.
+                let mut rest = snap.clone();
+                rest.brightness = rest.brightness.map(|_| Default::default());
+                serde_json::to_string(&rest).unwrap_or_default()
+            }
         };
         if self.menu.get() {
             let key = format!("menu|{}", serde_json::to_string(&snap).unwrap_or_default());
@@ -694,6 +724,9 @@ impl Board {
             shown,
         );
         if *self.rendered.borrow() == key {
+            if self.tab.get() == Tab::Now {
+                self.sync_brightness();
+            }
             return;
         }
         *self.rendered.borrow_mut() = key;
@@ -792,6 +825,9 @@ impl Board {
         self.content.append(&self.holds_card(s));
         if let Some(w) = &s.warm {
             self.content.append(&self.warm_card(w, s.state != "off"));
+        }
+        if let Some(b) = &s.brightness {
+            self.content.append(&self.brightness_card(b));
         }
         if !s.up_next.is_empty() {
             self.content.append(&self.next_card(s));
@@ -978,6 +1014,117 @@ impl Board {
         buttons.append(&b);
         card.append(&buttons);
         card
+    }
+
+    /// The monitors' brightness: the level, a slider that holds another one
+    /// until the next fade, and buttons to hold it until morning and to go
+    /// back to the hour's. Both stay in place, so that none turns into the
+    /// other under the pointer.
+    fn brightness_card(self: &Rc<Self>, b: &BrightnessView) -> gtk::Box {
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        card.add_css_class("card");
+        card.append(&label("BRIGHTNESS", &["t-label"]));
+        let headline = wrapped("", &["hold-what"], None);
+        let summary = wrapped("", &["why"], None);
+        card.append(&headline);
+        card.append(&summary);
+        let (least, most) = LEVELS.into_inner();
+        let level = self.brightness_due.get().unwrap_or(b.percent);
+        let slider = bar_anchor::kit::slider(least as f64, most as f64, level as f64);
+        slider.set_increments(1.0, 10.0);
+        slider.set_widget_name("do-brightness");
+        name(&slider, "Brightness in percent");
+        let w = Rc::downgrade(self);
+        slider.connect_change_value(move |_, _, value| {
+            if let Some(d) = w.upgrade() {
+                d.brightness_dragged((value.round() as u8).clamp(least, most));
+            }
+            glib::Propagation::Proceed
+        });
+        card.append(&slider);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        buttons.add_css_class("actions");
+        let action = |id: &str, text: &str, f: fn(&Board, &BrightnessView) -> Request| {
+            let button = gtk::Button::with_label(text);
+            button.set_widget_name(id);
+            button.set_hexpand(true);
+            let w = Rc::downgrade(self);
+            button.connect_clicked(move |_| {
+                let Some(d) = w.upgrade() else { return };
+                let Some(b) = d.snap.borrow().as_ref().and_then(|s| s.brightness.clone()) else {
+                    return;
+                };
+                let req = f(&d, &b);
+                // A drag still on its way would undo the click.
+                d.brightness_due.set(None);
+                d.brightness_moved.set(None);
+                d.send(req);
+            });
+            buttons.append(&button);
+            button
+        };
+        let hold = action("do-brightness-hold", "Hold until morning", |d, b| {
+            let level = Some(d.brightness_due.get().unwrap_or(b.percent));
+            Request::Brightness { level, until_morning: true, auto: false }
+        });
+        let auto = action("do-brightness-auto", "Back to auto", |_, _| Request::Brightness {
+            level: None,
+            until_morning: false,
+            auto: true,
+        });
+        card.append(&buttons);
+        *self.brightness_ui.borrow_mut() =
+            Some(BrightnessUi { headline, summary, slider, hold, auto });
+        self.sync_brightness();
+        card
+    }
+
+    /// Shows the brightness the daemon last said.
+    fn sync_brightness(&self) {
+        let (ui, snap) = (self.brightness_ui.borrow(), self.snap.borrow());
+        let Some((ui, b)) = ui.as_ref().zip(snap.as_ref().and_then(|s| s.brightness.as_ref()))
+        else {
+            return;
+        };
+        let live = self.online.get() && !b.unavailable;
+        ui.headline.set_text(&b.headline);
+        ui.summary.set_text(&b.summary);
+        ui.slider.set_sensitive(live);
+        ui.hold.set_sensitive(live && !b.until_morning);
+        ui.auto.set_sensitive(live && b.held);
+        if self.brightness_moved.get().is_none_or(|t| t.elapsed() >= SLIDER_REST) {
+            ui.slider.set_value(b.percent as f64);
+        }
+    }
+
+    /// The slider moved by hand: send where it is a few times a second, and
+    /// where it stopped.
+    fn brightness_dragged(self: &Rc<Self>, level: u8) {
+        self.brightness_moved.set(Some(Instant::now()));
+        if self.brightness_due.replace(Some(level)).is_some() {
+            return;
+        }
+        let w = Rc::downgrade(self);
+        glib::timeout_add_local_once(SLIDER_EVERY, move || {
+            let Some(d) = w.upgrade() else { return };
+            let Some(level) = d.brightness_due.take() else { return };
+            // One held until morning stays so at its new level.
+            let until_morning = d
+                .snap
+                .borrow()
+                .as_ref()
+                .and_then(|s| s.brightness.as_ref())
+                .is_some_and(|b| b.until_morning);
+            let req = Request::Brightness { level: Some(level), until_morning, auto: false };
+            d.send(req);
+            // Whatever came of it, show what the daemon says once it rests.
+            let w = Rc::downgrade(&d);
+            glib::timeout_add_local_once(SLIDER_REST + SLIDER_EVERY, move || {
+                if let Some(d) = w.upgrade() {
+                    d.sync_brightness();
+                }
+            });
+        });
     }
 
     fn next_card(self: &Rc<Self>, s: &Snapshot) -> gtk::Box {

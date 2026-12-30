@@ -7,6 +7,7 @@ use layover_core::config::Config;
 use layover_core::doctor::{self, Check};
 use layover_core::feeds::Feed;
 use layover_core::paths;
+use layover_core::protocol::Reply;
 use std::path::Path;
 use wayland_client::{
     Connection, Dispatch, QueueHandle,
@@ -208,6 +209,35 @@ fn audio() -> Check {
     }
 }
 
+/// Whether the monitors' brightness can be set, as the daemon found it: two
+/// programs asking the monitors at once would only get in each other's way.
+fn brightness(cfg: &Config) -> Check {
+    let what = "brightness";
+    if !cfg.brightness.enabled {
+        return Check::info(
+            what,
+            match crate::brightness::ready() {
+                Ok(_) => "off (brightness.enabled); ddcutil can use the bus".into(),
+                Err(why) => format!("off (brightness.enabled); {why}"),
+            },
+        );
+    }
+    if let Err(why) = crate::brightness::ready() {
+        return Check::fail(what, format!("the monitors keep the level they have: {why}"));
+    }
+    let read = layover_core::protocol::Request::Brightness {
+        level: None,
+        until_morning: false,
+        auto: false,
+    };
+    match crate::talk(&read) {
+        Ok(Reply::Brightness { brightness: b }) if b.unavailable => Check::info(what, b.headline),
+        Ok(Reply::Brightness { brightness: b }) => Check::ok(what, b.headline),
+        Ok(Reply::Error { error }) => Check::info(what, error),
+        _ => Check::info(what, "ddcutil can use the bus; the daemon doesn't say more"),
+    }
+}
+
 fn feeds(cfg: &Config) -> Check {
     let (mut reading, mut missing) = (vec![], vec![]);
     for feed in Feed::ALL {
@@ -298,6 +328,7 @@ pub fn checks() -> Vec<Check> {
         Ok(gpu) => Check::ok("Vulkan", gpu.describe()),
         Err(e) => Check::fail("Vulkan", format!("{e:#}")),
     });
+    out.push(brightness(&cfg));
     out.push(audio());
     if cfg.holds.inhibitors {
         out.push(match bar_anchor::hypr::query("j/clients").ok() {

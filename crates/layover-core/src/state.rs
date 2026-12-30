@@ -499,6 +499,7 @@ impl Model {
             day: self.day(midnight),
             lamp,
             warm: None,
+            brightness: None,
         }
     }
 

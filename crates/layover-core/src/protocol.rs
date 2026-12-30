@@ -1,5 +1,6 @@
 //! The daemon's socket: one JSON object per line each way.
 
+use crate::board::BrightnessView;
 use crate::config::Weight;
 use crate::lamp::Lamp;
 use bar_anchor::Anchor;
@@ -72,6 +73,18 @@ pub enum Request {
     Warm {
         on: bool,
     },
+    /// The monitors' brightness: hold `level` percent, go back to the
+    /// schedule (`auto`), or with neither only read it. Answered with a
+    /// [`BrightnessView`].
+    Brightness {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        level: Option<u8>,
+        /// Hold it until morning, not only until the next fade begins.
+        #[serde(default)]
+        until_morning: bool,
+        #[serde(default)]
+        auto: bool,
+    },
     /// Darken the screens after `delay_ms`, the way `line.dark_with` says,
     /// until the next input. The delay lets go of the key that asked.
     Dark {
@@ -98,6 +111,7 @@ pub enum Reply {
     Lamp(Lamp),
     Error { error: String },
     Version { version: String },
+    Brightness { brightness: BrightnessView },
 }
 
 #[cfg(test)]
@@ -152,6 +166,14 @@ mod tests {
                 Request::LockState { locked: true, pid: 42 },
             ),
             (r#"{"cmd":"picking","on":true}"#, Request::Picking { on: true }),
+            (
+                r#"{"cmd":"brightness"}"#,
+                Request::Brightness { level: None, until_morning: false, auto: false },
+            ),
+            (
+                r#"{"cmd":"brightness","level":60,"until_morning":true}"#,
+                Request::Brightness { level: Some(60), until_morning: true, auto: false },
+            ),
         ] {
             assert_eq!(serde_json::from_str::<Request>(line).unwrap(), req);
             let written = serde_json::to_string(&req).unwrap();
@@ -170,6 +192,9 @@ mod tests {
         let v = Reply::Version { version: "0.1.0".into() };
         let line = serde_json::to_string(&v).unwrap();
         assert_eq!(serde_json::from_str::<Reply>(&line).unwrap(), v);
+        let b = Reply::Brightness { brightness: BrightnessView::default() };
+        let line = serde_json::to_string(&b).unwrap();
+        assert_eq!(serde_json::from_str::<Reply>(&line).unwrap(), b);
         let err = Reply::Error { error: "no".into() };
         let line = serde_json::to_string(&err).unwrap();
         assert_eq!(serde_json::from_str::<Reply>(&line).unwrap(), err);

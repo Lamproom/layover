@@ -155,6 +155,24 @@ until = "07:00"        # or "sunrise"
 place = [40.71, -74.01]
 ```
 
+## Brightness
+
+Turn on `[brightness]` and Layover turns the monitors' own brightness down in
+the evening and up in the morning, on the same hours as the night light. The
+drawer's Brightness card has a slider that holds another level until the next
+fade begins, and buttons to hold it until morning or go back to auto;
+`layover brightness 60` does the same as the slider.
+
+```toml
+[brightness]
+enabled = true
+day = 85               # percent
+night = 35
+```
+
+It needs [`ddcutil`](https://www.ddcutil.com) and a monitor with DDC/CI
+turned on. `layover doctor` says what is missing.
+
 ## Install
 
 **On Arch**, add [Lamproom/pkgbuilds](https://github.com/Lamproom/pkgbuilds#install) to your paru config once, then:
@@ -371,6 +389,10 @@ layover hold 1h | release      hold the line, or end the hold
 layover hold +15m | -15m       lengthen or shorten your hold
 layover next [<id>]            start the next run with a hack, or skip the one up next
 layover warm off | on          turn the night light off until morning, or back on
+layover brightness             how bright the monitors are set, and until when
+layover brightness 60 | auto   hold them at 60% until the next fade, or follow the hour
+layover brightness 60 --until-morning
+                               hold it until morning
 layover check                  check the config and list loosened values
 layover doctor                 check the setup (exits 1 when something is broken)
 layover hacks                  list the hacks (* in the rotation, ** starred)

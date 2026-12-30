@@ -344,3 +344,27 @@ fade = "30m"
 # [latitude, longitude] in degrees, for "sunset" and "sunrise". Empty when
 # both are clock times.
 place = []
+
+[brightness]
+# The monitors' own brightness: turn the backlight down in the evening and
+# up in the morning, on the night light's hours (which it follows whether or
+# not the night light is on). It is set over DDC/CI, the monitor's control
+# channel, by `ddcutil`, which must be installed; `layover doctor` says
+# whether it can. The drawer's slider and `layover brightness` hold another
+# level for a while. Off, Layover never touches it.
+enabled = false
+
+# Percent by day and at night, 10 to 100.
+day = 85
+night = 35
+
+# Its own hours, when they should differ from [warm]'s. "sunset" and
+# "sunrise" use [warm]'s place.
+#   from = "21:00"
+#   until = "06:30"
+#   fade = "1h"
+
+# Only these monitors: a connector ("DP-2") or part of the name that
+# `ddcutil detect --brief` shows, such as the model. Empty: every one that
+# answers.
+displays = []

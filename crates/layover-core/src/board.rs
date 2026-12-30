@@ -55,6 +55,27 @@ pub struct Snapshot {
     /// The night light, when it is turned on in the config.
     #[serde(default)]
     pub warm: Option<WarmView>,
+    /// The monitors' brightness, when Layover sets it.
+    #[serde(default)]
+    pub brightness: Option<BrightnessView>,
+}
+
+/// The monitors' brightness, worded for the drawer and the CLI.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrightnessView {
+    /// What the monitors are set to, or are on their way to.
+    pub percent: u8,
+    /// "85% until 20:00", "Dimming, 60% now", "Held at 60% until 20:00" or
+    /// why it can't.
+    pub headline: String,
+    /// "85% by day, 35% from 20:00 to 07:00, 30m fades".
+    pub summary: String,
+    /// Set by hand: the drawer offers "Back to auto".
+    pub held: bool,
+    /// Held through the night: the drawer no longer offers that.
+    pub until_morning: bool,
+    /// A monitor doesn't take it, and `headline` says why.
+    pub unavailable: bool,
 }
 
 /// The night light, worded for the drawer.

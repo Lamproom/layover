@@ -27,6 +27,7 @@ pub struct Config {
     pub drawer: Drawer,
     pub theme: Theme,
     pub warm: crate::warm::Warm,
+    pub brightness: crate::brightness::Brightness,
 }
 
 /// Appearance and behavior of `layover-lock`. Mirrors `layover-greeter`
@@ -797,6 +798,7 @@ impl Config {
             );
         }
         self.warm.validate()?;
+        self.brightness.validate(&self.warm)?;
         let im = &self.saver.immich;
         if self.saver.images_dir().is_some() && !im.url.trim().is_empty() {
             bail!("set saver.images or saver.immich.url, not both");
@@ -1047,6 +1049,13 @@ impl Config {
             out.push(
                 "line.lock is \"dark\" but line.dark is off, so the session never locks.".into(),
             );
+        }
+        let b = &self.brightness;
+        if b.enabled && b.night > b.day {
+            out.push(format!(
+                "brightness.night ({}) is above brightness.day ({}), so the screens get brighter in the evening.",
+                b.night, b.day
+            ));
         }
         let im = &self.saver.immich;
         if !im.is_configured()

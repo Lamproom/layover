@@ -44,7 +44,7 @@ pub struct NightLight {
 
 /// The local day (days since 1970-01-01), the minute of that day, and the
 /// UTC offset in minutes, at Unix second `unix`.
-fn local(unix: u64) -> (i64, f64, i32) {
+pub(crate) fn local(unix: u64) -> (i64, f64, i32) {
     // SAFETY: localtime_r writes only into our own struct.
     let tm = unsafe {
         let t = unix as libc::time_t;
@@ -58,11 +58,25 @@ fn local(unix: u64) -> (i64, f64, i32) {
     (day, minute, (offset / 60) as i32)
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or_default()
+}
+
+/// A minute of the day as "20:00".
+pub(crate) fn hm(minute: f64) -> String {
+    let m = minute.round() as u32 % 1440;
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+/// A configured time, and when that is today for one that follows the sun.
+pub(crate) fn when(at: At, minute: f64) -> String {
+    match at {
+        At::Clock(_) => hm(minute),
+        other => format!("{other} ({})", hm(minute)),
+    }
 }
 
 fn off_file() -> std::path::PathBuf {
@@ -257,14 +271,6 @@ impl NightLight {
         let now = unix_now();
         let (day, _, offset) = local(now);
         let (from, until) = self.cfg.times(day, offset);
-        let hm = |m: f64| {
-            let m = m.round() as u32 % 1440;
-            format!("{:02}:{:02}", m / 60, m % 60)
-        };
-        let when = |at: At, m: f64| match at {
-            At::Clock(_) => hm(m),
-            other => format!("{other} ({})", hm(m)),
-        };
         let summary = format!(
             "{} K from {}, clear from {}, {} fades",
             self.cfg.kelvin,

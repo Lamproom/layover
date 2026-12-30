@@ -539,6 +539,54 @@ daemon started at night shows the color at once, with no fade: the compositor
 cleared it when the last daemon exited, and fading back in on every restart
 looked like a flicker.
 
+## Brightness
+
+`[brightness]`, off as shipped. The daemon sets the monitors' own brightness
+over DDC/CI: `brightness.day` percent by day and `brightness.night` at night,
+fading between them. It keeps `[warm]`'s `from`, `until` and `fade` whether or
+not the night light is on, and its own where it has them; `"sunset"` and
+`"sunrise"` use `warm.place`. The night and the day must each be at least as
+long as the fade.
+
+`ddcutil` does the talking (VCP feature 10, scaled to the largest value the
+monitor counts to, which is not always 100). One thread of the daemon runs it,
+one command at a time, so commands never overlap on the bus and the idle line
+never waits for a monitor. It is handed the newest level only: what a dragged
+slider passed through meanwhile is never sent. A monitor is not written twice
+with the same level, except when you ask for one by hand, since its own buttons
+may have changed it.
+
+Every connection that `ddcutil detect` says answers is written, also the two
+halves of a monitor split between two inputs (the G9 as `DP-2` and `DP-3`).
+Where only one half answers, the other's silence is not an error: connections
+with the same maker, model and serial are one monitor (without a serial, each
+is its own). `brightness.displays`
+picks monitors by connector or by a part of that name.
+
+A command that fails is tried again after 2 seconds, doubling to 5 minutes;
+from the third failure the drawer and the log say the monitor doesn't answer.
+With no `ddcutil` or no access to `/dev/i2c-*` nothing is run: the drawer's
+card and `layover doctor` say which, and it is looked for again every minute.
+When no monitor answers, detection runs again after 30 seconds, doubling to
+half an hour, and at once when an output is added or you ask for a level.
+
+In the dark no monitor is written: one in standby doesn't answer and may wake,
+and one showing black (`line.dark_with = "black"`) could light up its own menu.
+What the hour changed is written once, 4 seconds after the screens are back,
+which gives a relinking monitor time to settle. The dark does not lower the
+brightness either: that would leave the lock screen dim until DDC/CI caught up.
+A lock screen or the saver is lit, so the level still follows the hour there.
+An added output is looked for after the same 4 seconds.
+
+A level you set (`layover brightness 60`, the drawer's slider) is held until
+the next fade begins, and that fade starts from it, so the end of a hold is
+never a jump. `--until-morning`, or the card's Hold until morning, holds it
+through the evening's fade to the start of the next one that brightens; moving
+the slider then keeps that end. `layover
+brightness auto` and Back to auto end it. A hold survives a daemon restart
+(`brightness-hold` in the state directory). Turning `[brightness]` off leaves the
+monitors at the level they have.
+
 ## Config
 
 `[lamp]` sets how loudly the lamp shows each thing that keeps a station
@@ -591,6 +639,7 @@ start, and the lamp says so.
   any unmatched `people` or `albums` names, or `[saver] images`), the daemon (a
   `status` request) and `layover.service`, the compositor's `ext_idle_notifier_v1`, `zwlr_layer_shell_v1` and
   `zwlr_output_power_manager_v1` (or `line.dark_command`), `zwlr_gamma_control_manager_v1` when the night light is on, a Vulkan adapter,
+  `ddcutil` and `/dev/i2c-*` for the brightness (a failure only when it is on),
   `pactl`, Hyprland's socket when `holds.inhibitors` is on, the lock and dark
   commands (for `layover-lock`, also the compositor's `ext_session_lock_manager_v1` and its PAM service; for hyprlock,
   its config, without which it can't lock), logind, the feeds, the waybar module, `layover-board` and GTK 4 with
@@ -639,7 +688,11 @@ connection each; answered with one lamp), `{"cmd":"extend","secs":N}` (lengthen
 your hold by `N` seconds, or shorten it with a negative `N`; one that reaches
 zero is released), `{"cmd":"next","hack":ID}` (`hack` absent skips) and
 `{"cmd":"warm","on":B}` (the night light: `false` turns it off until
-morning, `true` back on), `{"cmd":"lock"}` (lock now),
+morning, `true` back on), `{"cmd":"brightness","level":N,"until_morning":B}` (hold the monitors at `N`
+percent; `{"cmd":"brightness","auto":true}` ends that and
+`{"cmd":"brightness"}` only reads; each is answered with
+`{"brightness":{"percent","headline","summary","held","until_morning","unavailable"}}`),
+`{"cmd":"lock"}` (lock now),
 `{"cmd":"dark","delay_ms":N}` (darken after `N` milliseconds, an hour at
 most), `{"cmd":"picking","on":B}` (a color picker is open: hand the true
 colors back) and `{"cmd":"lockstate","locked":B,"pid":P}` (from
@@ -659,8 +712,8 @@ show waiting for a drawer that was starting, then a line per event:
 (`layover_core::board::Snapshot`) carries the lamp, the state and its
 headline, the reason, the timings, the stations of the rail, the loosened
 values with their reasons, whether a manual hold runs, the hack on screen,
-the history and the night light (`warm`, absent while it is off in the
-config), every string already worded.
+the history, the night light and the brightness (`warm` and `brightness`, each
+absent while it is off in the config), every string already worded.
 
 ## The drawer
 
