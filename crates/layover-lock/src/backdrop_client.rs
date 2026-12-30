@@ -18,8 +18,11 @@ use std::time::{Duration, Instant};
 /// Frames older than this are ignored so a hung worker never freezes an image on OLED.
 const FRAME_TTL: Duration = Duration::from_secs(4);
 
+/// The newest picture and when it came.
+type Newest = Arc<Mutex<Option<(Arc<BackdropImage>, Instant)>>>;
+
 pub struct BackdropWorker {
-    frame: Arc<Mutex<Option<(BackdropImage, Instant)>>>,
+    frame: Newest,
     stop: Arc<AtomicBool>,
     child_pid: Arc<AtomicU32>,
     pub dims: (u32, u32),
@@ -81,7 +84,7 @@ impl BackdropWorker {
                 }
                 if let Some(img) = BackdropImage::from_bgrx(fw, fh, buf) {
                     if let Ok(mut slot) = f_ref.lock() {
-                        *slot = Some((img, Instant::now()));
+                        *slot = Some((Arc::new(img), Instant::now()));
                     }
                     let _ = wake.send(());
                 }
@@ -100,12 +103,9 @@ impl BackdropWorker {
         Self { frame, stop, child_pid, dims: (width, height) }
     }
 
-    pub fn latest(&self) -> Option<BackdropImage> {
-        let now = Instant::now();
-        self.frame.lock().ok().and_then(|g| {
-            let (img, at) = g.as_ref()?;
-            (now.saturating_duration_since(*at) <= FRAME_TTL).then(|| img.clone())
-        })
+    pub fn latest(&self) -> Option<Arc<BackdropImage>> {
+        let (img, at) = self.frame.lock().ok()?.clone()?;
+        (at.elapsed() <= FRAME_TTL).then_some(img)
     }
 }
 

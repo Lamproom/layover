@@ -544,11 +544,16 @@ impl App {
         {
             self.hide_cursor();
         }
-        if now.saturating_duration_since(self.last_rail) >= RAIL_REFRESH {
+        // The dimmed screen shows no rail; `last_rail` stays behind, so
+        // waking reads it at once.
+        if self.idle_stage == IdleStage::Active
+            && now.saturating_duration_since(self.last_rail) >= RAIL_REFRESH
+        {
             self.last_rail = now;
             if self.cfg.lock.show_rail {
-                self.rail = RailState::sample(Some(&paths::greeter_dir().join("signal-rail.json")));
-                self.dirty_all = true;
+                let rail = RailState::sample(Some(&paths::greeter_dir().join("signal-rail.json")));
+                self.dirty_all |= !rail.looks_like(&self.rail);
+                self.rail = rail;
             }
         }
         let (_, _, minute) = render::local_clock();
@@ -631,7 +636,8 @@ impl App {
             }
         }
         if self.backdrop.is_some() && self.idle_stage == IdleStage::Active {
-            until = until.min(now + Duration::from_millis(66));
+            // Each picture wakes the loop; this only notices them stopping.
+            until = until.min(now + Duration::from_millis(500));
         }
         for o in self.outs.iter().filter(|o| o.dirty) {
             if let Some(sent) = o.waiting {
@@ -780,8 +786,7 @@ impl App {
                 if self.cfg.lock.yubikey
                     && self.login.has_u2f()
                     && !self.auth_in_flight
-                    && !self.prompt.state.is_busy()
-                    && !self.prompt.state.is_locked_out(now) =>
+                    && !self.prompt.state.is_busy() =>
             {
                 self.drawer = DrawerMode::None;
                 self.spawn_pam(Zeroizing::new(Vec::new()), true);
@@ -914,8 +919,7 @@ impl App {
                 if self.cfg.lock.yubikey
                     && self.login.has_u2f()
                     && !self.auth_in_flight
-                    && !self.prompt.state.is_busy()
-                    && !self.prompt.state.is_locked_out(now) =>
+                    && !self.prompt.state.is_busy() =>
             {
                 self.spawn_pam(Zeroizing::new(Vec::new()), true);
             }
@@ -960,7 +964,7 @@ impl App {
             let res = self.draw_one(
                 i,
                 i == primary,
-                live_bg.as_ref(),
+                live_bg.as_deref(),
                 crop,
                 time,
                 &date,
