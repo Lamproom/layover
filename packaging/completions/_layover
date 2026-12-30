@@ -1,0 +1,57 @@
+#compdef layover
+# zsh completion for layover
+
+_layover_hacks() {
+  local -a ids
+  ids=(${(f)"$(layover hacks 2>/dev/null | cut -c4- | cut -d' ' -f1)"})
+  _describe 'hack' ids
+}
+
+_layover() {
+  local -a cmds
+  cmds=(
+    "daemon:run the idle line"
+    "bar:the waybar module"
+    "toggle:open or close the drawer"
+    "show:open the drawer"
+    "menu:the quick menu"
+    "status:what the idle line is doing, and why"
+    "now:start the saver now"
+    "stop:stop the saver"
+    "lock:lock the session now"
+    "dark:darken the screens until the next input"
+    "hold:hold the saver, the lock and the dark"
+    "next:start the next run with a hack, or skip one"
+    "release:end a hold"
+    "warm:the night light: off until morning, or on"
+    "check:check the config"
+    "doctor:check the setup"
+    "hacks:list the hacks"
+    "rotation:how often a hack comes up"
+    "audition:step through every hack"
+    "saver:show hacks now, without the daemon"
+    "wear:run the wear test"
+    "thumbs:draw the drawer's thumbnails"
+    "sync-greeter:write the greeter's copy of theme and settings"
+  )
+  if (( CURRENT == 2 )); then
+    _describe 'command' cmds
+    return
+  fi
+  case $words[2] in
+    status|doctor) _arguments '--json[JSON]' ;;
+    toggle|show|menu) _arguments '--center[open at the middle of the bar]' ;;
+    dark) _arguments '--delay[wait first]:duration:(600ms 1s)' ;;
+    hold) _values 'duration' 30m 1h 2h 4h +15m -15m ;;
+    warm) _values 'night light' off on ;;
+    next) _layover_hacks ;;
+    rotation)
+      if (( CURRENT == 3 )); then _layover_hacks; else _values 'how often' never sometimes often; fi ;;
+    audition) _arguments '--from[start with this hack]:hack:_layover_hacks' ;;
+    saver) _arguments '*--hack[show this hack]:hack:_layover_hacks' '--for[how long]:duration:' '--window[in a window]:size:(1280x720)' '--shots[write pictures here]:folder:_files -/' ;;
+    wear) _arguments '--minutes[how long]:minutes:' '--out[heat maps go here]:folder:_files -/' '--canvas[one output of this size]:size:' '*:hack:_layover_hacks' ;;
+    thumbs) _arguments '--force[draw every one]' '--gentle[pause between]' '--first=[these first]:hacks:_layover_hacks' '*:hack:_layover_hacks' ;;
+  esac
+}
+
+_layover "$@"
