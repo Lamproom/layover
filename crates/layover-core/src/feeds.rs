@@ -406,6 +406,9 @@ pub fn read(feed: Feed, lamp: &LampLine) -> Reading {
                 .find_map(|l| minutes_before(l, " task"));
             r.row = Some(if lamp.has("error") || lamp.has("offline") {
                 row(feed, "TASKS", "OFFLINE", Tone::Quiet)
+            } else if lamp.has("alarm") {
+                // Its first line is the titles, which stay off the board.
+                row(feed, "A TASK'S ALARM", "ALARM", Tone::Alert)
             } else {
                 match waiting.or_else(|| first_number(&lamp.text)) {
                     Some(1) => row(feed, "1 TASK WAITS ON YOU", "WAITING", Tone::Busy),
@@ -455,11 +458,25 @@ pub fn read(feed: Feed, lamp: &LampLine) -> Reading {
         Feed::Tablet => {
             r.row = Some(if lamp.has("held") {
                 row(feed, "WORK VPN", "UP", Tone::Calm)
+            } else if lamp.has("unchecked") {
+                row(feed, "WORK VPN", "UNPROVEN", Tone::Calm)
+            } else if lamp.has("asking") {
+                row(feed, "AGENT ASKS FOR VPN", "ASKED", Tone::Alert)
+            } else if lamp.has("portal") {
+                row(feed, "NETWORK", "SIGN IN", Tone::Busy)
+            } else if lamp.has("down") {
+                row(feed, "NETWORK", "DOWN", Tone::Alert)
+            } else if lamp.has("degraded") && lamp.has("tunnel") {
+                row(feed, "WORK VPN", "CHECK", Tone::Busy)
+            } else if lamp.has("degraded") && (lamp.has("lan") || lamp.has("link")) {
+                row(feed, "NETWORK", "CHECK", Tone::Busy)
+            } else if lamp.has("degraded") && lamp.has("config") {
+                row(feed, "VPN SETTINGS", "CHECK", Tone::Busy)
             } else if lamp.has("stale") || lamp.has("degraded") {
                 row(feed, "WORK VPN", "STALE", Tone::Busy)
             } else if lamp.has("dropped") || lamp.has("failed") || lamp.has("broken") {
                 row(feed, "WORK VPN", "DOWN", Tone::Alert)
-            } else if lamp.has("connecting") || lamp.has("signin") || lamp.has("asking") {
+            } else if lamp.has("connecting") || lamp.has("signin") {
                 row(feed, "WORK VPN", "CONNECTING", Tone::Busy)
             } else if lamp.has("offline") {
                 row(feed, "WORK VPN", "OFFLINE", Tone::Quiet)
@@ -614,6 +631,39 @@ mod tests {
     }
 
     #[test]
+    fn waybill_alarms_before_it_counts() {
+        // It still says how many tasks wait, none included.
+        assert_eq!(
+            status(Feed::Waybill, "waybill-alarm"),
+            ("A TASK'S ALARM".into(), "ALARM".into(), Tone::Alert)
+        );
+    }
+
+    #[test]
+    fn tablet_says_what_its_classes_mean() {
+        let says = |class: &str| {
+            let line = format!(r#"{{"text":"","class":{class},"tooltip":""}}"#);
+            let r = read(Feed::Tablet, &parse_lamp(&line).unwrap()).row.unwrap();
+            format!("{} {}", r.what, r.status)
+        };
+        for (class, want) in [
+            (r#"["unchecked"]"#, "WORK VPN UNPROVEN"),
+            (r#"["asking"]"#, "AGENT ASKS FOR VPN ASKED"),
+            (r#"["portal"]"#, "NETWORK SIGN IN"),
+            (r#"["down"]"#, "NETWORK DOWN"),
+            (r#"["degraded","tunnel"]"#, "WORK VPN CHECK"),
+            (r#"["degraded","lan"]"#, "NETWORK CHECK"),
+            (r#"["degraded","link"]"#, "NETWORK CHECK"),
+            (r#"["degraded","config"]"#, "VPN SETTINGS CHECK"),
+            // An older Tablet doesn't say why.
+            (r#"["degraded"]"#, "WORK VPN STALE"),
+            (r#"["signin"]"#, "WORK VPN CONNECTING"),
+        ] {
+            assert_eq!(says(class), want, "{class}");
+        }
+    }
+
+    #[test]
     fn signal_box_asks_for_a_touch() {
         assert_eq!(status(Feed::SignalBox, "broker-asking").1, "TOUCH KEY");
         assert_eq!(status(Feed::SignalBox, "broker-live").0, "2 GRANTS");
@@ -648,6 +698,7 @@ mod tests {
             (Feed::Switchyard, "yard-failed"),
             (Feed::SignalBox, "broker-asking"),
             (Feed::SignalBox, "broker-live"),
+            (Feed::Waybill, "waybill-alarm"),
         ];
         for (feed, name) in pairs {
             let r = read(feed, &lamp(name)).row.unwrap();
