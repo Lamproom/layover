@@ -1,7 +1,7 @@
 #!/bin/bash
 # Greeter compositor wrapper for greetd: exports NVIDIA Wayland vars only when
-# the proprietary driver is loaded, launches locked-down Niri running
-# layover-greeter, tears Niri down whenever layover-greeter exits or crashes,
+# the proprietary driver is loaded, launches the locked-down compositor running
+# layover-greeter, tears it down whenever layover-greeter exits or crashes,
 # and falls back to agreety if the compositor or greeter fails within 5s so
 # VT1 stays recoverable when getty@tty1 is disabled.
 if [[ -e /proc/driver/nvidia/version ]]; then
@@ -12,7 +12,7 @@ if [[ -e /proc/driver/nvidia/version ]]; then
 fi
 
 status_file="$(mktemp /tmp/layover-greeter-status.XXXXXX)"
-niri_pid=""
+compositor_pid=""
 got_term=0
 
 cleanup() {
@@ -20,27 +20,35 @@ cleanup() {
 }
 on_term() {
     got_term=1
-    if [[ -n "$niri_pid" ]]; then
-        kill -TERM "$niri_pid" 2>/dev/null || true
+    if [[ -n "$compositor_pid" ]]; then
+        kill -TERM "$compositor_pid" 2>/dev/null || true
     fi
 }
 trap cleanup EXIT
 trap on_term TERM INT
 
 export LAYOVER_GREETER_STATUS_FILE="$status_file"
-NIRI_BIN="${LAYOVER_NIRI_BIN:-/usr/bin/niri}"
+if [[ -n "${LAYOVER_COMPOSITOR_BIN:-}" ]]; then
+    COMPOSITOR_BIN="$LAYOVER_COMPOSITOR_BIN"
+elif [[ -n "${LAYOVER_NIRI_BIN:-}" ]]; then
+    COMPOSITOR_BIN="$LAYOVER_NIRI_BIN"
+elif [[ -x /usr/bin/roadbed ]]; then
+    COMPOSITOR_BIN="/usr/bin/roadbed"
+else
+    COMPOSITOR_BIN="/usr/bin/niri"
+fi
 GREETER_BIN="${LAYOVER_GREETER_BIN:-/usr/bin/layover-greeter}"
 AGREETY_BIN="${LAYOVER_AGREETY_BIN:-/usr/bin/agreety}"
-NIRI_CFG="${LAYOVER_GREETER_CONFIG:-/etc/greetd/niri-greeter.kdl}"
+COMPOSITOR_CFG="${LAYOVER_GREETER_CONFIG:-/etc/greetd/niri-greeter.kdl}"
 
 start_ts="$(date +%s)"
-sh -c 'export LAYOVER_GREETER_COMPOSITOR_PID="$$"; exec "$1" -c "$2" -- /bin/sh -c '\''"$1"; st=$?; printf "%s\n" "$st" > "$LAYOVER_GREETER_STATUS_FILE" 2>/dev/null || true; kill -TERM "$LAYOVER_GREETER_COMPOSITOR_PID" 2>/dev/null || true; exit "$st"'\'' _ "$3"' _ "$NIRI_BIN" "$NIRI_CFG" "$GREETER_BIN" &
-niri_pid=$!
+sh -c 'export LAYOVER_GREETER_COMPOSITOR_PID="$$"; exec "$1" -c "$2" -- /bin/sh -c '\''"$1"; st=$?; printf "%s\n" "$st" > "$LAYOVER_GREETER_STATUS_FILE" 2>/dev/null || true; kill -TERM "$LAYOVER_GREETER_COMPOSITOR_PID" 2>/dev/null || true; exit "$st"'\'' _ "$3"' _ "$COMPOSITOR_BIN" "$COMPOSITOR_CFG" "$GREETER_BIN" &
+compositor_pid=$!
 
-niri_rc=0
-while kill -0 "$niri_pid" 2>/dev/null; do
-    wait "$niri_pid"
-    niri_rc=$?
+compositor_rc=0
+while kill -0 "$compositor_pid" 2>/dev/null; do
+    wait "$compositor_pid"
+    compositor_rc=$?
 done
 elapsed=$(( $(date +%s) - start_ts ))
 
@@ -55,10 +63,10 @@ if (( got_term == 0 )) && [[ "$greeter_rc" != "0" ]] && (( elapsed < 5 )); then
         trap - EXIT TERM INT
         exec "$AGREETY_BIN" --cmd '/bin/bash -l'
     fi
-    echo "lamproom-greeter-session: compositor/greeter failed (greeter_rc=${greeter_rc:-missing}, niri_rc=$niri_rc) and fallback $AGREETY_BIN is missing" >&2
+    echo "lamproom-greeter-session: compositor/greeter failed (greeter_rc=${greeter_rc:-missing}, compositor_rc=$compositor_rc) and fallback $AGREETY_BIN is missing" >&2
 fi
 
 if [[ "$greeter_rc" == "0" ]]; then
     exit 0
 fi
-exit "${greeter_rc:-$niri_rc}"
+exit "${greeter_rc:-$compositor_rc}"

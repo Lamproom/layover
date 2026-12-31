@@ -1,5 +1,6 @@
 #!/bin/bash
-# Minimal Recovery Wayland session: bare Niri + kitty only, skipping autostart apps.
+# Minimal Lamproom Wayland session: bare Roadbed (or Niri fallback) + kitty only,
+# skipping autostart apps.
 export LAMPROOM_SESSION=1
 
 if [[ -e /proc/driver/nvidia/version ]]; then
@@ -8,8 +9,16 @@ if [[ -e /proc/driver/nvidia/version ]]; then
     export NVD_BACKEND=direct
     export GBM_BACKEND=nvidia-drm
 fi
-export XDG_CURRENT_DESKTOP=niri
 export XDG_SESSION_TYPE=wayland
-export XDG_SESSION_DESKTOP=niri
 
-exec /bin/bash -lc 'cfg=/etc/lamproom/niri-minimal.kdl; if [[ -f "$cfg" ]]; then exec /usr/bin/niri --session -c "$cfg"; else exec /usr/bin/niri --session; fi'
+if [[ -x /usr/bin/roadbed ]]; then
+    export XDG_CURRENT_DESKTOP=roadbed:niri
+    export XDG_SESSION_DESKTOP=roadbed
+    export COMPOSITOR_BIN=/usr/bin/roadbed
+else
+    export XDG_CURRENT_DESKTOP=niri
+    export XDG_SESSION_DESKTOP=niri
+    export COMPOSITOR_BIN=/usr/bin/niri
+fi
+
+exec /bin/bash -lc 'cfg=/etc/lamproom/niri-minimal.kdl; if [[ -f "$cfg" ]]; then exec "$COMPOSITOR_BIN" --session -c "$cfg"; else exec "$COMPOSITOR_BIN" --session; fi'

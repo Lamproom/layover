@@ -1,6 +1,6 @@
 //! Session discovery for `layover-greeter`.
-//! Always exposes the curated Lamproom desktop plus Arch rescue sessions
-//! (`Safe Shell (TTY)` and `Minimal Recovery`), followed by any installed
+//! Always exposes the curated Lamproom sessions (`Lamproom (Default)`,
+//! `Lamproom (Minimal)`, and `Safe Shell (TTY)`), followed by any non-hidden
 //! `/usr/share/wayland-sessions/*.desktop` entries.
 
 use layover_ui::render::SessionChoice;
@@ -9,17 +9,39 @@ use std::path::Path;
 const STATE_FILE: &str = "/var/lib/greetd/last-session";
 
 pub fn discover(default_label: &str) -> (Vec<SessionChoice>, usize) {
-    let mut list = Vec::new();
+    discover_with(
+        default_label,
+        Path::new("/usr/share/wayland-sessions"),
+        Path::new(STATE_FILE),
+        |p| Path::new(p).is_file(),
+    )
+}
 
-    // 1. Primary Lamproom (Niri) session.
-    let primary_exec = if Path::new("/usr/bin/lamproom-session").is_file() {
+fn is_hidden_desktop_entry(entry: &SessionChoice, primary_exec: &[String]) -> bool {
+    matches!(entry.id.as_str(), "lamproom" | "lamproom-niri" | "lamproom-game" | "niri" | "roadbed")
+        || entry.exec == primary_exec
+}
+
+fn discover_with(
+    default_label: &str,
+    desktop_dir: &Path,
+    state_file: &Path,
+    exists: impl Fn(&str) -> bool,
+) -> (Vec<SessionChoice>, usize) {
+    let mut list = Vec::new();
+    let has_roadbed = exists("/usr/bin/roadbed");
+
+    // 1. Primary Lamproom session.
+    let primary_exec = if exists("/usr/bin/lamproom-session") {
         vec!["/usr/bin/lamproom-session".into(), "start".into()]
+    } else if exists("/usr/bin/roadbed-session") {
+        vec!["/usr/bin/roadbed-session".into()]
     } else {
         vec!["/usr/bin/niri-session".into()]
     };
     list.push(SessionChoice {
-        id: "lamproom-niri".into(),
-        name: "Lamproom (Niri)".into(),
+        id: "lamproom".into(),
+        name: "Lamproom (Default)".into(),
         badge: "DEFAULT".into(),
         detail: format!("{} · Wayland desktop", primary_exec.join(" ")),
         exec: primary_exec.clone(),
@@ -27,7 +49,32 @@ pub fn discover(default_label: &str) -> (Vec<SessionChoice>, usize) {
         is_recovery: false,
     });
 
-    // 2. Zero-GPU Arch rescue TTY shell (fixes broken NVIDIA / compositor updates).
+    // 2. Minimal Lamproom session (bare compositor + kitty, skips autostart apps).
+    let minimal_exec = if exists("/usr/local/bin/lamproom-minimal-session") {
+        vec!["/usr/local/bin/lamproom-minimal-session".into()]
+    } else if exists("/usr/bin/lamproom-minimal-session") {
+        vec!["/usr/bin/lamproom-minimal-session".into()]
+    } else if has_roadbed {
+        vec!["/usr/bin/roadbed".into(), "--session".into()]
+    } else {
+        vec!["/usr/bin/niri".into(), "--session".into()]
+    };
+    let minimal_detail = if has_roadbed {
+        "Bare Roadbed + kitty only · skips autostart apps"
+    } else {
+        "Bare Niri + kitty only · skips autostart apps"
+    };
+    list.push(SessionChoice {
+        id: "lamproom-minimal".into(),
+        name: "Lamproom (Minimal)".into(),
+        badge: "MINIMAL".into(),
+        detail: minimal_detail.into(),
+        exec: minimal_exec,
+        env: vec![("LAMPROOM_SESSION".into(), "1".into())],
+        is_recovery: true,
+    });
+
+    // 3. Zero-GPU Arch rescue TTY shell (fixes broken NVIDIA / compositor updates).
     list.push(SessionChoice {
         id: "safe-tty".into(),
         name: "Safe Shell (TTY)".into(),
@@ -38,27 +85,9 @@ pub fn discover(default_label: &str) -> (Vec<SessionChoice>, usize) {
         is_recovery: true,
     });
 
-    // 3. Minimal Recovery (bare Niri + kitty, skips autostart apps).
-    let minimal_exec = if Path::new("/usr/local/bin/lamproom-minimal-session").is_file() {
-        vec!["/usr/local/bin/lamproom-minimal-session".into()]
-    } else if Path::new("/usr/bin/lamproom-minimal-session").is_file() {
-        vec!["/usr/bin/lamproom-minimal-session".into()]
-    } else {
-        vec!["/usr/bin/niri".into(), "--session".into()]
-    };
-    list.push(SessionChoice {
-        id: "minimal-recovery".into(),
-        name: "Minimal Recovery".into(),
-        badge: "FALLBACK".into(),
-        detail: "Bare Niri + kitty only · skips autostart apps".into(),
-        exec: minimal_exec,
-        env: vec![("LAMPROOM_SESSION".into(), "1".into())],
-        is_recovery: true,
-    });
-
-    // 4. Other installed Wayland sessions (e.g., future custom Lamproom compositor).
-    for entry in scan_desktop_dir(Path::new("/usr/share/wayland-sessions")) {
-        if entry.id == "lamproom-niri" || entry.id == "niri" || entry.exec == primary_exec {
+    // 4. Other installed third-party Wayland sessions.
+    for entry in scan_desktop_dir(desktop_dir) {
+        if is_hidden_desktop_entry(&entry, &primary_exec) {
             continue;
         }
         if !list.iter().any(|s| s.name == entry.name) {
@@ -66,7 +95,7 @@ pub fn discover(default_label: &str) -> (Vec<SessionChoice>, usize) {
         }
     }
 
-    let preferred = std::fs::read_to_string(STATE_FILE)
+    let preferred = std::fs::read_to_string(state_file)
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
@@ -189,12 +218,45 @@ mod tests {
     }
 
     #[test]
-    fn keeps_future_lamproom_compositor_entry() {
-        let txt = "[Desktop Entry]\nName=Lamproom\nExec=/usr/bin/lamproom-compositor\n";
-        let s =
-            parse_desktop(Path::new("/usr/share/wayland-sessions/lamproom.desktop"), txt).unwrap();
-        assert_ne!(s.id, "lamproom-niri");
-        assert_ne!(s.id, "niri");
-        assert_eq!(s.name, "Lamproom");
+    fn curated_sessions_and_hidden_desktop_entries() {
+        let dir = std::env::temp_dir().join(format!("layover-sessions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, body: &str| {
+            std::fs::write(dir.join(name), body).unwrap();
+        };
+        write(
+            "lamproom.desktop",
+            "[Desktop Entry]\nName=Lamproom\nExec=/usr/bin/lamproom-session start\n",
+        );
+        write(
+            "lamproom-game.desktop",
+            "[Desktop Entry]\nName=Lamproom (Game Mode)\nExec=/usr/bin/lamproom-session start --profile game\n",
+        );
+        write("niri.desktop", "[Desktop Entry]\nName=Niri\nExec=niri-session\n");
+        write("roadbed.desktop", "[Desktop Entry]\nName=Roadbed\nExec=roadbed-session\n");
+        write("custom.desktop", "[Desktop Entry]\nName=Custom\nExec=/usr/bin/custom-wm\n");
+
+        let state = dir.join("last-session");
+        let (list, selected) = discover_with("", &dir, &state, |p| {
+            matches!(
+                p,
+                "/usr/bin/lamproom-session"
+                    | "/usr/bin/lamproom-minimal-session"
+                    | "/usr/bin/roadbed"
+            )
+        });
+        let names: Vec<&str> = list.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["Lamproom (Default)", "Lamproom (Minimal)", "Safe Shell (TTY)", "Custom",]
+        );
+        assert_eq!(selected, 0);
+        assert_eq!(list[0].badge, "DEFAULT");
+        assert_eq!(list[1].badge, "MINIMAL");
+        assert!(list[1].detail.contains("Roadbed"));
+        assert_eq!(list[2].badge, "ARCH RESCUE");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
