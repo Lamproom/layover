@@ -1,6 +1,6 @@
-//! `layover doctor`: gathers what the compositor, the GPU, PipeWire, Hyprland,
-//! the daemon and waybar say, and prints one line per check. Everything here
-//! reads; `pactl` is only run if native PipeWire probing fails.
+//! `layover doctor`: gathers what the compositor, the GPU, PipeWire, Roadbed,
+//! Hyprland, the daemon and waybar say, and prints one line per check.
+//! Everything here reads; `pactl` is only run if native PipeWire probing fails.
 
 use anyhow::{Context, Result};
 use layover_core::config::Config;
@@ -315,11 +315,13 @@ pub fn checks() -> Vec<Check> {
     let mut out = vec![];
     let cfg = config(&mut out);
     out.extend(daemon());
+    let roadbed = crate::dark::roadbed_here();
     match globals() {
         Ok(g) => out.extend(doctor::compositor(
             &g,
             &cfg,
             crate::looker::hyprland_here(),
+            roadbed,
             crate::dark::niri_here(),
         )),
         Err(e) => out.push(Check::fail("Wayland", format!("{e:#}"))),
@@ -330,13 +332,34 @@ pub fn checks() -> Vec<Check> {
     });
     out.push(brightness(&cfg));
     out.push(audio());
-    if cfg.holds.inhibitors {
+    if roadbed {
+        if cfg.holds.inhibitors {
+            out.push(match bar_anchor::roadbed::idle_inhibitors() {
+                Ok(_) => Check::ok(
+                    "Roadbed IPC",
+                    "idle inhibitors are read over IPC; atomic KMS solid-black OLED blanking is available",
+                ),
+                Err(_) => Check::fail("Roadbed IPC", "its socket is there but doesn't answer"),
+            });
+        } else {
+            out.push(match bar_anchor::roadbed::info() {
+                Ok(_) => Check::ok(
+                    "Roadbed IPC",
+                    "atomic KMS solid-black OLED blanking is available; holds.inhibitors is off",
+                ),
+                Err(_) => Check::fail("Roadbed IPC", "its socket is there but doesn't answer"),
+            });
+        }
+    } else if cfg.holds.inhibitors {
         out.push(match bar_anchor::hypr::query("j/clients").ok() {
             Some(_) => Check::ok("Hyprland IPC", "idle inhibitors are read from its clients"),
             None if crate::looker::hyprland_here() => {
                 Check::fail("Hyprland IPC", "its socket is there but doesn't answer")
             }
-            None => Check::info("Hyprland IPC", "not Hyprland; the compositor counts inhibitors"),
+            None => Check::info(
+                "compositor IPC",
+                "not Roadbed or Hyprland; the compositor counts inhibitors",
+            ),
         });
     }
     let prog = cfg.line.lock_command.first().map(String::as_str).unwrap_or("");
@@ -369,7 +392,10 @@ pub fn checks() -> Vec<Check> {
         Some(wm) => {
             Check::ok("compositor", format!("{wm}: the drawer opens from the clicked moon"))
         }
-        None => Check::info("compositor", "not Hyprland, sway or niri; the drawer opens centered"),
+        None => Check::info(
+            "compositor",
+            "not Hyprland, Roadbed, sway or niri; the drawer opens centered",
+        ),
     });
     let board = std::env::current_exe()
         .ok()

@@ -48,7 +48,7 @@ pub struct Wake;
 
 pub struct WlState {
     tx: Sender<Msg>,
-    /// Inhibitors resume the stations too ([`Idle::NoHyprland`]).
+    /// Inhibitors resume the stations too ([`Idle::Unseen`]).
     unseen: Arc<AtomicBool>,
     outputs: Outputs,
     /// Each output's power as the compositor last said, by global name.
@@ -78,15 +78,15 @@ pub enum Idle {
     /// Input and inhibitors: the protocol has nothing else.
     OldProtocol,
     /// Input and inhibitors: nothing else can read the inhibitors.
-    NoHyprland,
+    Unseen,
 }
 
 /// Which idle to count under an idle protocol of `version`.
-pub fn idle_kind(version: u32, inhibitors: bool, hyprland: bool) -> Idle {
+pub fn idle_kind(version: u32, inhibitors: bool, hyprland: bool, roadbed: bool) -> Idle {
     if version < 2 {
         Idle::OldProtocol
-    } else if inhibitors && !hyprland {
-        Idle::NoHyprland
+    } else if inhibitors && !hyprland && !roadbed {
+        Idle::Unseen
     } else {
         Idle::Input
     }
@@ -153,8 +153,9 @@ impl Screens {
             self.notifier.version(),
             cfg.holds.inhibitors,
             crate::looker::hyprland_here(),
+            crate::dark::roadbed_here(),
         );
-        self.unseen.store(idle == Idle::NoHyprland, Ordering::Relaxed);
+        self.unseen.store(idle == Idle::Unseen, Ordering::Relaxed);
         let (notifier, seat, qh) = (&self.notifier, &self.seat, &self.qh);
         let ms = |d: std::time::Duration| d.as_millis().min(u32::MAX as u128) as u32;
         let probe = ms(std::time::Duration::from_secs(PROBE_SECS));
@@ -172,7 +173,7 @@ impl Screens {
         } else {
             notifier.get_input_idle_notification(probe, seat, qh, Probe)
         });
-        if idle == Idle::NoHyprland {
+        if idle == Idle::Unseen {
             self.armed.push(notifier.get_idle_notification(probe, seat, qh, Quiet));
             // A station sooner than the probe needs its own word that input
             // came back.
@@ -711,9 +712,11 @@ mod tests {
 
     #[test]
     fn inhibitors_are_never_lost_where_nothing_can_read_them() {
-        assert_eq!(idle_kind(2, true, true), Idle::Input);
-        assert_eq!(idle_kind(2, true, false), Idle::NoHyprland);
-        assert_eq!(idle_kind(2, false, false), Idle::Input, "you turned them off");
-        assert_eq!(idle_kind(1, true, true), Idle::OldProtocol);
+        assert_eq!(idle_kind(2, true, true, false), Idle::Input);
+        assert_eq!(idle_kind(2, true, false, true), Idle::Input);
+        assert_eq!(idle_kind(2, true, false, false), Idle::Unseen);
+        assert_eq!(idle_kind(2, false, false, false), Idle::Input, "you turned them off");
+        assert_eq!(idle_kind(1, true, true, false), Idle::OldProtocol);
+        assert_eq!(idle_kind(1, true, false, true), Idle::OldProtocol);
     }
 }

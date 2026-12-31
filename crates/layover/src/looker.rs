@@ -1,6 +1,6 @@
 //! Reads what holds the line and whether the session is locked, on a thread
-//! of its own: PipeWire, `pactl` fallback, and Hyprland can stall, and the
-//! daemon's loop must not wait for them.
+//! of its own: PipeWire, `pactl` fallback, Roadbed, and Hyprland can stall,
+//! and the daemon's loop must not wait for them.
 
 use crate::daemon::{Msg, command_output};
 use crate::log::log;
@@ -40,7 +40,7 @@ pub fn start(cfg: &Config, lock: LockPids, tx: Sender<Msg>) -> Sender<(u64, Look
     let (ask, asked) = mpsc::channel::<(u64, Look)>();
     let cfg = cfg.clone();
     let _ = std::thread::Builder::new().name("looker".into()).spawn(move || {
-        let mut hyprland = Outage::default();
+        let mut compositor = Outage::default();
         let mut sound = Outage::default();
         #[cfg(target_os = "linux")]
         let audio_watcher = (cfg.holds.audio != AudioHold::Off || cfg.holds.mic)
@@ -48,7 +48,7 @@ pub fn start(cfg: &Config, lock: LockPids, tx: Sender<Msg>) -> Sender<(u64, Look
         for (generation, look) in asked {
             let holds = look
                 .wants_holds()
-                .then(|| read(&cfg, &mut hyprland, &mut sound, audio_watcher.as_ref()));
+                .then(|| read(&cfg, &mut compositor, &mut sound, audio_watcher.as_ref()));
             let locked = session_locked(&cfg.line.lock_command, &lock);
             if tx.send(Msg::Looked { generation, look, holds, locked }).is_err() {
                 return;
@@ -60,22 +60,35 @@ pub fn start(cfg: &Config, lock: LockPids, tx: Sender<Msg>) -> Sender<(u64, Look
 
 fn read(
     cfg: &Config,
-    hyprland: &mut Outage,
+    compositor: &mut Outage,
     sound: &mut Outage,
     audio_watcher: Option<&crate::audio_hold::AudioWatcher>,
 ) -> HoldSnapshot {
     let mut h = HoldSnapshot::default();
-    if cfg.holds.inhibitors && hyprland_here() {
-        let read = bar_anchor::hypr::query("j/clients")
-            .ok()
-            .and_then(|json| holds::inhibiting_classes(&json, &cfg.holds.ignore).ok());
-        if hyprland.read(read.is_some()) {
-            h.unreadable = Some("Hyprland".into());
+    if cfg.holds.inhibitors {
+        if crate::dark::roadbed_here() {
+            let read = bar_anchor::roadbed::idle_inhibitors()
+                .ok()
+                .map(|list| roadbed_inhibitors(&list, &cfg.holds.ignore));
+            if compositor.read(read.is_some()) {
+                h.unreadable = Some("Roadbed".into());
+            }
+            if compositor.began() {
+                log("Roadbed didn't say which windows keep the screen on");
+            }
+            h.inhibitors = read.unwrap_or_default();
+        } else if hyprland_here() {
+            let read = bar_anchor::hypr::query("j/clients")
+                .ok()
+                .and_then(|json| holds::inhibiting_classes(&json, &cfg.holds.ignore).ok());
+            if compositor.read(read.is_some()) {
+                h.unreadable = Some("Hyprland".into());
+            }
+            if compositor.began() {
+                log("Hyprland didn't say which windows keep the screen on");
+            }
+            h.inhibitors = read.unwrap_or_default();
         }
-        if hyprland.began() {
-            log("Hyprland didn't say which windows keep the screen on");
-        }
-        h.inhibitors = read.unwrap_or_default();
     }
     let wants_audio = cfg.holds.audio != AudioHold::Off;
     if wants_audio || cfg.holds.mic {
@@ -118,6 +131,15 @@ fn read(
         }
     }
     h
+}
+
+/// Filters Roadbed idle inhibitors against `holds.ignore`, matching Hyprland
+/// class filtering behavior.
+pub(crate) fn roadbed_inhibitors(
+    list: &[bar_anchor::roadbed::RoadbedIdleInhibitor],
+    ignore: &[String],
+) -> Vec<String> {
+    holds::filter_inhibitors(list.iter().map(|i| i.app_id.as_str()), ignore)
 }
 
 /// Whether this session runs under Hyprland with its socket in place.
@@ -172,4 +194,46 @@ fn lock_running(lock_command: &[String]) -> bool {
         e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
             && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim_end() == comm)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bar_anchor::roadbed::RoadbedIdleInhibitor;
+
+    fn inhibitor(app_id: &str) -> RoadbedIdleInhibitor {
+        RoadbedIdleInhibitor {
+            app_id: app_id.into(),
+            title: "window".into(),
+            pid: 1234,
+            output_name: Some("DP-1".into()),
+        }
+    }
+
+    #[test]
+    fn roadbed_inhibitors_deduplicates_names_empty_and_respects_ignore() {
+        let list = [
+            inhibitor("mpv"),
+            inhibitor("com.t3tools.T3Code"),
+            inhibitor("mpv"),
+            inhibitor(""),
+            inhibitor(""),
+            inhibitor("firefox"),
+        ];
+        assert_eq!(
+            roadbed_inhibitors(&list, &[]),
+            ["mpv", "com.t3tools.T3Code", "a window", "firefox"]
+        );
+        assert_eq!(
+            roadbed_inhibitors(&list, &["com.t3tools.T3Code".into()]),
+            ["mpv", "a window", "firefox"]
+        );
+        assert!(
+            roadbed_inhibitors(
+                &[inhibitor("mpv"), inhibitor("firefox")],
+                &["mpv".into(), "firefox".into()],
+            )
+            .is_empty()
+        );
+    }
 }

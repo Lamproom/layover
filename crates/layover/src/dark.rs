@@ -3,6 +3,23 @@
 
 use std::time::{Duration, Instant};
 
+/// This session is Roadbed's, which supports atomic KMS solid-black OLED
+/// blanking (keeping DisplayPort links alive) and per-app idle inhibitors
+/// over IPC.
+pub fn roadbed_here() -> bool {
+    match bar_anchor::compositor_kind() {
+        Some(bar_anchor::Compositor::Roadbed) => true,
+        Some(_) => false,
+        None => bar_anchor::roadbed::socket().is_some(),
+    }
+}
+
+/// Ask Roadbed to blank or unblank every output via atomic KMS solid-black
+/// OLED blanking (zero subprocess spawn, keeping DisplayPort links alive).
+pub fn roadbed_power(on: bool) -> anyhow::Result<()> {
+    bar_anchor::roadbed::oled_blank(None, !on)
+}
+
 /// This session is niri's, which has no output power protocol but can be
 /// asked.
 pub fn niri_here() -> bool {

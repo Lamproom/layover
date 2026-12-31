@@ -1,5 +1,6 @@
-//! What holds the idle line: parsers for Hyprland's client list and pactl's
-//! stream lists. The daemon fetches the text; everything here is pure.
+//! What holds the idle line: parsers for Hyprland's client list, shared
+//! inhibitor filtering for Roadbed and Hyprland, and pactl's stream lists. The
+//! daemon fetches the text; everything here is pure.
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -17,8 +18,8 @@ pub struct HoldSnapshot {
     pub on_air: bool,
     /// Timetable says a meeting is soon or starting (the line).
     pub meeting_soon: bool,
-    /// A source that should have answered and didn't (`pactl`, Hyprland), so
-    /// what it would say is unknown.
+    /// A source that should have answered and didn't (`pactl`, Roadbed,
+    /// Hyprland), so what it would say is unknown.
     pub unreadable: Option<String>,
 }
 
@@ -61,22 +62,35 @@ struct Client {
     inhibiting_idle: bool,
 }
 
+/// Filters window class / `app_id` names holding an idle inhibitor against
+/// `ignore`, replacing empty names with `"a window"` and keeping each name
+/// once in order.
+pub fn filter_inhibitors<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    ignore: &[String],
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in names {
+        if ignore.iter().any(|i| i == raw) {
+            continue;
+        }
+        let name = if raw.is_empty() { "a window".to_string() } else { raw.to_string() };
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
 /// Classes of windows holding an idle inhibitor, from `hyprctl -j clients`
 /// (the `j/clients` socket request), skipping `ignore`. Each class once.
 pub fn inhibiting_classes(clients_json: &str, ignore: &[String]) -> Result<Vec<String>> {
     let clients: Vec<Client> =
         serde_json::from_str(clients_json).context("Hyprland's client list is not JSON")?;
-    let mut out: Vec<String> = Vec::new();
-    for c in clients {
-        if !c.inhibiting_idle || ignore.iter().any(|i| i == &c.class) {
-            continue;
-        }
-        let class = if c.class.is_empty() { "a window".to_string() } else { c.class };
-        if !out.contains(&class) {
-            out.push(class);
-        }
-    }
-    Ok(out)
+    Ok(filter_inhibitors(
+        clients.iter().filter(|c| c.inhibiting_idle).map(|c| c.class.as_str()),
+        ignore,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -128,6 +142,17 @@ mod tests {
         assert_eq!(all, ["mpv", "com.t3tools.T3Code"]);
         let some = inhibiting_classes(CLIENTS, &["com.t3tools.T3Code".into()]).unwrap();
         assert_eq!(some, ["mpv"]);
+    }
+
+    #[test]
+    fn filter_inhibitors_deduplicates_ignores_and_names_empty_windows() {
+        let names = ["mpv", "", "firefox", "mpv", "", "vlc"];
+        let all = filter_inhibitors(names, &[]);
+        assert_eq!(all, ["mpv", "a window", "firefox", "vlc"]);
+        let filtered = filter_inhibitors(names, &["firefox".into(), "vlc".into()]);
+        assert_eq!(filtered, ["mpv", "a window"]);
+        let none = filter_inhibitors(["firefox", ""], &["firefox".into(), String::new()]);
+        assert!(none.is_empty());
     }
 
     #[test]

@@ -247,12 +247,13 @@ fn log_config(cfg: &Config, problems: &[String], idle: wayland::Idle, gamma: boo
         wayland::Idle::OldProtocol => log(
             "the compositor has ext-idle-notify version 1 only: every idle inhibitor holds the line, holds.ignore can't apply",
         ),
-        wayland::Idle::NoHyprland => log(
-            "no Hyprland socket to read idle inhibitors from: every idle inhibitor holds the line, holds.ignore can't apply",
+        wayland::Idle::Unseen => log(
+            "no Roadbed or Hyprland socket to read idle inhibitors from: every idle inhibitor holds the line, holds.ignore can't apply",
         ),
     }
     let black = cfg.line.dark_with == DarkWith::Black;
-    if black && !gamma {
+    let roadbed = dark::roadbed_here();
+    if black && !gamma && !roadbed {
         log(
             "line.dark_with is \"black\" but the compositor has no wlr-gamma-control: the dark turns the screens off instead",
         );
@@ -260,6 +261,10 @@ fn log_config(cfg: &Config, problems: &[String], idle: wayland::Idle, gamma: boo
     if !power && !(black && gamma) {
         if !cfg.line.dark_command.is_empty() {
             log("no wlr-output-power-management: using line.dark_command and line.wake_command");
+        } else if roadbed {
+            log(
+                "no wlr-output-power-management: asking Roadbed for atomic KMS solid-black OLED blanking",
+            );
         } else if !black && dark::niri_here() {
             log("no wlr-output-power-management: asking niri to turn the screens off");
         } else {
@@ -422,7 +427,7 @@ pub fn run() -> Result<()> {
         warm,
         dimmer,
     };
-    d.model.set_unseen(offer.idle == wayland::Idle::NoHyprland);
+    d.model.set_unseen(offer.idle == wayland::Idle::Unseen);
     d.model.set_trouble("config", config_trouble(&problems));
     if offer.all_off {
         log("the screens were off when Layover started");
@@ -611,7 +616,7 @@ impl Daemon {
         let cfg = &self.cfg;
         self.model.set_config(cfg);
         let idle = self.screens.arm(cfg);
-        self.model.set_unseen(idle == wayland::Idle::NoHyprland);
+        self.model.set_unseen(idle == wayland::Idle::Unseen);
         log_config(cfg, problems, idle, self.gamma, self.screens.has_power());
         self.warned_no_black = false;
         if cfg.holds != old.holds || cfg.line.lock_command != old.line.lock_command {
@@ -1232,7 +1237,7 @@ impl Daemon {
                 }
                 return Ok(());
             }
-            if !on {
+            if !on && !dark::roadbed_here() {
                 self.black_fell_back("the compositor has no wlr-gamma-control");
             }
         }
@@ -1248,8 +1253,9 @@ impl Daemon {
     }
 
     /// Turn every output's power off or on, or run the dark or wake command,
-    /// or ask niri (never where the dark is black: that says the monitor
-    /// must not go to standby).
+    /// or ask Roadbed for atomic KMS solid-black OLED blanking, or ask niri
+    /// (never where the dark is black: that says the monitor must not go to
+    /// standby).
     fn standby(&mut self, on: bool) -> Result<(), String> {
         // Whatever stays lit has nothing to be woken from.
         let was_off = std::mem::replace(&mut self.powered_off, false);
@@ -1263,6 +1269,8 @@ impl Daemon {
             if !cmd.is_empty() {
                 spawn_detached(cmd)
                     .map_err(|e| format!("line.{what} (`{}`) can't run: {e}", cmd[0]))?;
+            } else if dark::roadbed_here() {
+                dark::roadbed_power(on).map_err(|e| format!("roadbed can't be asked: {e:#}"))?;
             } else if line.dark_with != DarkWith::Black && dark::niri_here() {
                 dark::niri_power(on).map_err(|e| format!("niri can't be asked: {e}"))?;
             } else if !on {

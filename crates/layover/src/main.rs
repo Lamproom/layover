@@ -445,6 +445,7 @@ fn dark_alone(delay: Duration) -> Result<()> {
     }
     std::thread::sleep(delay);
     match wayland::power_off() {
+        Err(_) if dark::roadbed_here() => dark::roadbed_power(false).context("asking roadbed"),
         Err(_) if dark::niri_here() => dark::niri_power(false).context("asking niri"),
         done => done,
     }

@@ -85,12 +85,14 @@ const GAMMA: &str = "zwlr_gamma_control_manager_v1";
 
 /// What the compositor's globals (`(interface, version)`) mean for this
 /// config: idle notifications for the line, layer-shell for the saver and
-/// output power for the dark. `niri`: it can be asked to turn the monitors
-/// off.
+/// output power for the dark. `roadbed`: it exposes per-app idle inhibitors
+/// and atomic KMS solid-black OLED blanking over IPC. `niri`: it can be asked
+/// to turn the monitors off.
 pub fn compositor(
     globals: &[(String, u32)],
     cfg: &Config,
     hyprland: bool,
+    roadbed: bool,
     niri: bool,
 ) -> Vec<Check> {
     let version = |name: &str| globals.iter().filter(|(i, _)| i == name).map(|(_, v)| *v).max();
@@ -100,6 +102,10 @@ pub fn compositor(
             "ext-idle-notify-v1",
             format!("version {v}: idle counts input; holds.inhibitors is off"),
         ),
+        Some(v) if v >= 2 && roadbed => Check::ok(
+            "ext-idle-notify-v1",
+            format!("version {v}: idle counts input; inhibitors are read from Roadbed"),
+        ),
         Some(v) if v >= 2 && hyprland => Check::ok(
             "ext-idle-notify-v1",
             format!("version {v}: idle counts input; inhibitors are read from Hyprland"),
@@ -107,7 +113,7 @@ pub fn compositor(
         Some(v) if v >= 2 => Check::ok(
             "ext-idle-notify-v1",
             format!(
-                "version {v}: every idle inhibitor holds the line (no Hyprland to read them from, so holds.ignore can't apply)"
+                "version {v}: every idle inhibitor holds the line (no Roadbed or Hyprland to read them from, so holds.ignore can't apply)"
             ),
         ),
         Some(v) => Check::ok(
@@ -139,6 +145,10 @@ pub fn compositor(
             "wlr-output-power-management",
             "missing: the dark runs line.dark_command and line.wake_command",
         ),
+        (None, true) if roadbed => Check::info(
+            "wlr-output-power-management",
+            "missing: the dark uses Roadbed atomic KMS solid-black OLED blanking (DisplayPort links stay alive)",
+        ),
         (None, true) if niri && !black => Check::info(
             "wlr-output-power-management",
             "missing: the dark asks niri to turn the monitors off",
@@ -168,6 +178,10 @@ pub fn compositor(
                 format!(
                     "version {v}: the dark shows black (line.dark_with) and the screens stay on"
                 ),
+            ),
+            None if roadbed => Check::info(
+                "wlr-gamma-control",
+                "missing: line.dark_with is \"black\"; Roadbed atomic KMS solid-black OLED blanking stands in",
             ),
             None => Check::info(
                 "wlr-gamma-control",
@@ -317,35 +331,60 @@ mod tests {
             (OUTPUT_POWER, 1),
             (SESSION_LOCK, 1),
         ]);
-        let checks = compositor(&g, &Config::default(), true, false);
+        let checks = compositor(&g, &Config::default(), true, false, false);
         assert!(!failed(&checks), "{checks:?}");
         assert!(checks[0].detail.contains("read from Hyprland"));
-        let sway = compositor(&g, &Config::default(), false, false);
+        let roadbed = compositor(&g, &Config::default(), false, true, true);
+        assert!(!failed(&roadbed), "{roadbed:?}");
+        assert!(roadbed[0].detail.contains("read from Roadbed"));
+        let sway = compositor(&g, &Config::default(), false, false, false);
         assert!(sway[0].detail.contains("every idle inhibitor"), "{}", sway[0].detail);
+    }
+
+    #[test]
+    fn roadbed_reports_ipc_inhibitors_and_oled_blanking_ahead_of_niri() {
+        let g = globals(&[(IDLE, 2), (LAYER_SHELL, 4), (SESSION_LOCK, 1)]);
+        let standby = compositor(&g, &Config::default(), false, true, true);
+        assert!(!failed(&standby), "{standby:?}");
+        assert!(standby[0].detail.contains("read from Roadbed"));
+        let power = standby.iter().find(|c| c.what == "wlr-output-power-management").unwrap();
+        assert_eq!(power.status, Status::Info);
+        assert!(power.detail.contains("atomic KMS solid-black OLED blanking"));
+
+        let black_cfg = Config::parse("[line]\ndark_with = \"black\"").unwrap();
+        let black = compositor(&g, &black_cfg, false, true, true);
+        assert!(!failed(&black), "{black:?}");
+        let power = black.iter().find(|c| c.what == "wlr-output-power-management").unwrap();
+        assert_eq!(power.status, Status::Info);
+        assert!(power.detail.contains("atomic KMS solid-black OLED blanking"));
+        let gamma = black.iter().find(|c| c.what == "wlr-gamma-control").unwrap();
+        assert_eq!(gamma.status, Status::Info);
+        assert!(gamma.detail.contains("Roadbed atomic KMS solid-black OLED blanking"));
     }
 
     #[test]
     fn what_a_missing_protocol_costs() {
         let cfg = Config::default();
         let checks =
-            compositor(&globals(&[(LAYER_SHELL, 4), (OUTPUT_POWER, 1)]), &cfg, true, false);
+            compositor(&globals(&[(LAYER_SHELL, 4), (OUTPUT_POWER, 1)]), &cfg, true, false, false);
         assert_eq!(status(&checks, "ext-idle-notify-v1"), Status::Fail);
 
-        let checks = compositor(&globals(&[(IDLE, 1), (OUTPUT_POWER, 1)]), &cfg, true, false);
+        let checks =
+            compositor(&globals(&[(IDLE, 1), (OUTPUT_POWER, 1)]), &cfg, true, false, false);
         assert_eq!(status(&checks, "ext-idle-notify-v1"), Status::Ok);
         assert!(checks[0].detail.contains("version 1 only"));
         assert_eq!(status(&checks, "wlr-layer-shell"), Status::Fail);
 
         assert_eq!(status(&checks, "ext-session-lock-v1"), Status::Fail);
         let other = Config::parse("[line]\nlock_command = [\"swaylock\"]").unwrap();
-        let checks = compositor(&globals(&[(IDLE, 2)]), &other, true, false);
+        let checks = compositor(&globals(&[(IDLE, 2)]), &other, true, false, false);
         assert_eq!(status(&checks, "ext-session-lock-v1"), Status::Info);
 
         // A black dark needs only the gamma, and niri can be asked.
         let black = Config::parse("[line]\ndark_with = \"black\"").unwrap();
         let g = [(IDLE, 2), (LAYER_SHELL, 4), (SESSION_LOCK, 1), (GAMMA, 1)];
         let power = |g: &[(&str, u32)], cfg: &Config, niri| {
-            status(&compositor(&globals(g), cfg, false, niri), "wlr-output-power-management")
+            status(&compositor(&globals(g), cfg, false, false, niri), "wlr-output-power-management")
         };
         assert_eq!(power(&g, &black, true), Status::Info);
         assert_eq!(power(&g[..3], &black, true), Status::Fail, "standby is what it must not do");
@@ -355,13 +394,16 @@ mod tests {
         // No output power: a dark command stands in, else the dark can't work.
         let g = globals(&[(IDLE, 2), (LAYER_SHELL, 4)]);
         assert_eq!(
-            status(&compositor(&g, &cfg, true, false), "wlr-output-power-management"),
+            status(&compositor(&g, &cfg, true, false, false), "wlr-output-power-management"),
             Status::Fail
         );
         let with_command =
             Config::parse("[line]\ndark_command = [\"true\"]\nwake_command = [\"true\"]").unwrap();
         assert_eq!(
-            status(&compositor(&g, &with_command, true, false), "wlr-output-power-management"),
+            status(
+                &compositor(&g, &with_command, true, false, false),
+                "wlr-output-power-management",
+            ),
             Status::Info
         );
     }

@@ -75,7 +75,7 @@ avoid.
 Idle comes from `ext-idle-notify-v1`. Version 2's
 `get_input_idle_notification` ignores idle inhibitors, so Layover reads them
 itself (see holds) and can skip the ones that are always on. It uses that
-only where it can read them, which is Hyprland, or with `holds.inhibitors`
+only where it can read them, which is Roadbed or Hyprland, or with `holds.inhibitors`
 off. Anywhere else, and without version 2, it uses `get_idle_notification`,
 logs that inhibitors can't be filtered, and every inhibitor holds the line:
 a saver must never start over a video because nothing could see it.
@@ -97,9 +97,11 @@ notifications. Its resume is also the one that comes after a short idle,
 since a station's notification only resumes after it fired.
 
 Output power uses `zwlr_output_power_manager_v1`. Without it the daemon runs
-`line.dark_command` and `line.wake_command` when set, and otherwise asks niri
-(`niri msg action power-off-monitors`) in a niri session, except when
-`dark_with` is `"black"`, which says the monitors must not go to standby. When
+`line.dark_command` and `line.wake_command` when set, otherwise asks Roadbed
+for atomic KMS solid-black OLED blanking (keeping DisplayPort links alive), and
+otherwise asks niri (`niri msg action power-off-monitors`) in a niri session,
+except when `dark_with` is `"black"`, which says the monitors must not go to
+standby. When
 nothing can darken the screens the dark has failed: the lamp shows
 `lamp.dark`, the history says why, and the saver comes back if the dark had
 stopped it. An output that appears during the dark (a
@@ -226,7 +228,7 @@ When a station is reached, the daemon checks what holds it:
 
 | Hold | Source | Holds |
 | --- | --- | --- |
-| Inhibitor | Hyprland clients with `inhibitingIdle`, and `inhibit` requests on the socket, minus `holds.ignore` | saver, lock, dark |
+| Inhibitor | Roadbed idle inhibitors over IPC, Hyprland clients with `inhibitingIdle`, and `inhibit` requests on the socket, minus `holds.ignore` | saver, lock, dark |
 | Microphone | an active PipeWire `Stream/Input/Audio` stream (via `libpipewire`, with `pactl` fallback) that is not a level meter | saver, lock, dark |
 | Audio | an active, unmuted PipeWire `Stream/Output/Audio` stream (via `libpipewire`, with `pactl` fallback) | `holds.audio`: `"dark"` (default), `"all"` (saver, lock and dark) or `"off"`; never the lock screen's own dark |
 | Not answering | compositor IPC or audio state is there but gave no answer | saver, dark; for three readings in a row |
@@ -640,7 +642,7 @@ start, and the lamp says so.
   `status` request) and `layover.service`, the compositor's `ext_idle_notifier_v1`, `zwlr_layer_shell_v1` and
   `zwlr_output_power_manager_v1` (or `line.dark_command`), `zwlr_gamma_control_manager_v1` when the night light is on, a Vulkan adapter,
   `ddcutil` and `/dev/i2c-*` for the brightness (a failure only when it is on),
-  `pactl`, Hyprland's socket when `holds.inhibitors` is on, the lock and dark
+  `pactl`, Roadbed or Hyprland IPC when `holds.inhibitors` is on, the lock and dark
   commands (for `layover-lock`, also the compositor's `ext_session_lock_manager_v1` and its PAM service; for hyprlock,
   its config, without which it can't lock), logind, the feeds, the waybar module, `layover-board` and GTK 4 with
   gtk4-layer-shell. It changes nothing and exits 1 when a check fails.
