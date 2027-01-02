@@ -167,8 +167,8 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "bar-anchor"
-version = "0.17.0"
-source = "git+https://github.com/Lamproom/bar-anchor?tag=v0.17.0#8e208062c47022f85fd21fd03f77f61ab255d754"
+version = "0.18.1"
+source = "git+https://github.com/Lamproom/bar-anchor?tag=v0.18.1#ef6096511b2bf436dced52c3d7ab28cb6e76ef1d"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -1384,7 +1384,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "layover"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -1410,7 +1410,7 @@ dependencies = [
 
 [[package]]
 name = "layover-board"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "async-channel",
  "bar-anchor",
@@ -1422,7 +1422,7 @@ dependencies = [
 
 [[package]]
 name = "layover-core"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -1435,7 +1435,7 @@ dependencies = [
 
 [[package]]
 name = "layover-greeter"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -1458,7 +1458,7 @@ dependencies = [
 
 [[package]]
 name = "layover-hacks"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -1474,7 +1474,7 @@ dependencies = [
 
 [[package]]
 name = "layover-lock"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -1491,7 +1491,7 @@ dependencies = [
 
 [[package]]
 name = "layover-ui"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "anyhow",
  "bar-anchor",

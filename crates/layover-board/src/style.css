@@ -54,12 +54,11 @@ window.drawer entry > image { color: @ba_dim; }
 
 /* ---- buttons ---- */
 .actions button { font-size: 0.92em; padding: 4px 11px; }
-.actions button:disabled { color: @ba_idle; background: transparent; border-style: dashed; }
+.actions button:disabled { color: @ba_dim; opacity: 0.55; background: transparent; border-style: dashed; }
 .actions button.primary:hover { border-color: @ba_fg; }
-.actions button.primary:disabled { background: transparent; border-color: @ba_border; color: @ba_idle; }
+.actions button.primary:disabled { background: transparent; border-color: @ba_border; color: @ba_dim; opacity: 0.55; }
 
 /* ---- the hacks gallery ---- */
-.chips flowboxchild { padding: 0; min-width: 0; min-height: 0; }
 button.chip {
   background: transparent;
   border: 1px solid @ba_border;
@@ -120,7 +119,7 @@ button.open {
 /* ON SCREEN and UP NEXT over a picture. */
 .badge.on-thumb {
   margin: 6px;
-  padding: 1px 7px;
+  padding: 0.16em 0.55em 0.12em 0.55em;
   border: none;
   border-radius: 999px;
   background: @ba_well;
@@ -132,13 +131,13 @@ button.star {
   box-shadow: none;
   min-height: 0;
   min-width: 0;
-  padding: 1px 6px;
+  padding: 0.10em 0.36em 0.08em 0.36em;
   border-radius: 7px;
-  color: @ba_idle;
+  color: @ba_dim;
   font-size: 1.31em;
 }
 button.star:hover { background: @ba_tile_hover; color: @ba_fg; }
-button.star:disabled { color: @ba_idle; }
+button.star:disabled { color: @ba_dim; opacity: 0.5; }
 button.star:checked { color: @ba_caution; background: transparent; }
 .sheet-name { font-size: 1.54em; font-weight: bold; }
 .meter-name { color: @ba_fg; font-size: 0.88em; }
@@ -165,7 +164,7 @@ button.star:checked { color: @ba_caution; background: transparent; }
   padding: 5px 0;
   font-size: 0.88em;
 }
-.hold-chips button:disabled { color: @ba_idle; background: transparent; border-style: dashed; }
+.hold-chips button:disabled { color: @ba_dim; opacity: 0.55; background: transparent; border-style: dashed; }
 .hold-chips button:hover { background: alpha(@ba_caution, 0.15); border-color: @ba_caution; }
 .later { opacity: 0.7; }
 .next-name { font-size: 0.92em; font-weight: bold; }
@@ -183,7 +182,7 @@ button.star:checked { color: @ba_caution; background: transparent; }
   font-size: 0.92em;
 }
 .menu-items button:hover { background: @ba_tile_hover; }
-.menu-items button:disabled { color: @ba_idle; }
+.menu-items button:disabled { color: @ba_dim; opacity: 0.55; }
 
 /* ---- the day ---- */
 .day-none { color: alpha(@ba_fg, 0.05); }

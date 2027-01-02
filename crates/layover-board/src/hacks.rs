@@ -25,8 +25,8 @@ use std::rc::Rc;
 pub struct HacksUi {
     pub root: gtk::Box,
     pub search: gtk::SearchEntry,
-    chips: gtk::FlowBox,
-    chip_of: Vec<(Filter, gtk::Button, gtk::FlowBoxChild)>,
+    chips: bar_anchor::kit::WrapBox,
+    chip_of: Vec<(Filter, gtk::Button)>,
     count: gtk::Label,
     strips: gtk::Button,
     rows: gtk::Button,
@@ -47,7 +47,7 @@ struct Item {
     sub: gtk::Label,
     mark: gtk::Label,
     star: gtk::ToggleButton,
-    switch: gtk::Switch,
+    switch: bar_anchor::kit::SwitchHandle,
 }
 
 /// The sheet's widgets that change while it is open.
@@ -341,13 +341,8 @@ impl Board {
         bar.append(&seg);
         root.append(&bar);
 
-        let chips = gtk::FlowBox::builder().accessible_role(gtk::AccessibleRole::Group).build();
-        name(&chips, "Show");
-        chips.set_selection_mode(gtk::SelectionMode::None);
-        chips.set_max_children_per_line(12);
-        chips.set_row_spacing(5);
-        chips.set_column_spacing(5);
-        chips.set_homogeneous(false);
+        let chips = bar_anchor::kit::WrapBox::new(5, 5);
+        chips.update_property(&[gtk::accessible::Property::Label("Show")]);
         chips.add_css_class("chips");
         let mut chip_of = Vec::new();
         let filters = [Filter::All, Filter::On, Filter::Off, Filter::Starred]
@@ -364,14 +359,8 @@ impl Board {
                     d.render();
                 }
             });
-            let child = gtk::FlowBoxChild::builder()
-                .accessible_role(gtk::AccessibleRole::Presentation)
-                .build();
-            // The button is the stop, not the cell around it.
-            child.set_focusable(false);
-            child.set_child(Some(&b));
-            chips.insert(&child, -1);
-            chip_of.push((f, b, child));
+            chips.append(&b);
+            chip_of.push((f, b));
         }
         root.append(&chips);
 
@@ -436,14 +425,14 @@ impl Board {
         let filter = self.hacks_filter.borrow().clone();
         let on = s.hacks.iter().filter(|h| h.weight != Weight::Never).count();
         let starred = s.hacks.iter().filter(|h| h.weight == Weight::Often).count();
-        for (f, b, child) in &ui.chip_of {
+        for (f, b) in &ui.chip_of {
             let text = match f {
                 Filter::All => format!("All {}", s.hacks.len()),
                 Filter::On => format!("In rotation {on}"),
                 Filter::Off => format!("Off {}", s.hacks.len() - on),
                 Filter::Starred => format!("Starred {starred}"),
                 Filter::Kind(k) => {
-                    child.set_visible(s.hacks.iter().any(|h| &h.kind == k));
+                    b.set_visible(s.hacks.iter().any(|h| &h.kind == k));
                     k.clone()
                 }
             };
@@ -525,10 +514,8 @@ impl Board {
         } else {
             "Star: twice a round"
         }));
-        item.switch.set_active(weight != Weight::Never);
-        for w in [item.star.upcast_ref::<gtk::Widget>(), item.switch.upcast_ref()] {
-            w.set_sensitive(self.online.get());
-        }
+        item.switch.sync(weight != Weight::Never, self.online.get());
+        item.star.set_sensitive(self.online.get());
         let badge = badge_of(s, h);
         item.badge.set_visible(badge.is_some());
         set_text(&item.badge, badge.unwrap_or_default());
@@ -607,17 +594,16 @@ impl Board {
     }
 
     /// The star and the switch for `h`, still to be set by `sync_item`.
-    fn controls(self: &Rc<Self>, h: &HackView) -> (gtk::ToggleButton, gtk::Switch) {
+    fn controls(
+        self: &Rc<Self>,
+        h: &HackView,
+    ) -> (gtk::ToggleButton, bar_anchor::kit::SwitchHandle) {
         let star = gtk::ToggleButton::new();
         star.set_child(Some(&label("", &[])));
         star.add_css_class("star");
         star.set_valign(gtk::Align::Center);
         star.set_focus_on_click(false);
         name(&star, &format!("Star {}: twice a round", h.name));
-        let switch = gtk::Switch::new();
-        switch.set_valign(gtk::Align::Center);
-        switch.set_tooltip_text(Some("In the rotation"));
-        name(&switch, &format!("{} in the rotation", h.name));
         let (w, id) = (Rc::downgrade(self), h.id.clone());
         star.connect_toggled(move |b| {
             let Some(d) = w.upgrade() else { return };
@@ -627,15 +613,21 @@ impl Board {
             }
         });
         let (w, id) = (Rc::downgrade(self), h.id.clone());
-        switch.connect_state_set(move |_, on| {
-            if let Some(d) = w.upgrade()
-                && let Some(has) = d.weight_of(&id)
-                && on != (has != Weight::Never)
-            {
-                d.set_weight(&id, if on { Weight::Sometimes } else { Weight::Never });
-            }
-            glib::Propagation::Proceed
-        });
+        let switch = bar_anchor::kit::SwitchHandle::new(
+            "",
+            &format!("{} in the rotation", h.name),
+            h.weight != Weight::Never,
+            self.online.get(),
+            move |on| {
+                if let Some(d) = w.upgrade()
+                    && let Some(has) = d.weight_of(&id)
+                    && on != (has != Weight::Never)
+                {
+                    d.set_weight(&id, if on { Weight::Sometimes } else { Weight::Never });
+                }
+            },
+        );
+        switch.switch().set_tooltip_text(Some("In the rotation"));
         (star, switch)
     }
 
@@ -710,7 +702,7 @@ impl Board {
         row.append(&text);
         let (star, switch) = self.controls(h);
         row.append(&star);
-        row.append(&switch);
+        row.append(switch.switch());
         root.append(&row);
         Item { id: h.id.clone(), root, open, badge, sub: kind, mark, star, switch }
     }
@@ -745,7 +737,7 @@ impl Board {
         root.append(&open);
         let (star, switch) = self.controls(h);
         root.append(&star);
-        root.append(&switch);
+        root.append(switch.switch());
         Item { id: h.id.clone(), root, open, badge, sub: kind, mark, star, switch }
     }
 
